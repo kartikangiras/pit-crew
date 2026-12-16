@@ -1,6 +1,7 @@
 import type { Evidence, GitHubPort, JobInfo, RunInfo } from "../types.ts";
 import { sleep } from "../util.ts";
-import { isNoResult } from "./rules.ts";
+import { partOfArtifact } from "../targets.ts";
+import { hasTestFailure, isNoResult } from "./rules.ts";
 
 /** Remembers that a side effect may have started, across restarts. */
 export interface IntentStore {
@@ -15,6 +16,21 @@ export interface RunRequest {
   label: string;
   /** How many jobs this run puts on GitHub's machines. */
   jobs: number;
+  /** Run once more if a job fails in its test step. For the new version in a timing round. */
+  retryOnTestFailure?: boolean;
+}
+
+/** A successful run without the evidence or coverage file it should have uploaded. Reported, never skipped. */
+export class MissingEvidenceError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "MissingEvidenceError";
+  }
+}
+
+export interface PartEvidence {
+  part: number;
+  evidence: Evidence;
 }
 
 export interface RunResult {
@@ -22,8 +38,10 @@ export interface RunResult {
   /** The run that gave the result; a retry has its own label. */
   run: RunInfo;
   jobs: JobInfo[];
-  /** Cancelled, machine error and the like, even after one retry. */
+  /** Cancelled, machine error, failed before the tests and the like, even after one retry. */
   noResult: boolean;
+  /** A job failed in its test step (after the retry, if the request asked for one). */
+  testFailed: boolean;
 }
 
 export interface TimekeeperOptions {
@@ -58,34 +76,41 @@ export class Timekeeper {
     return this.withCapacity(this.opt.maxJobs, () => this.runWithRetry(request));
   }
 
-  async evidence(run: RunInfo, artifactName: string): Promise<Evidence[] | null> {
-    const names = (await this.gh.listArtifacts(run.id)).filter((n) => n.startsWith(`evidence-${artifactName}`));
-    if (names.length === 0) return null;
-    const out: Evidence[] = [];
+  /** The evidence files of a run, one per part. Part 0 is a job that is not split. */
+  async evidence(run: RunInfo, pattern: string, expectedParts?: number): Promise<PartEvidence[]> {
+    const files = await this.artifactTexts(run, pattern, expectedParts);
+    return files.map((file) => ({ part: partOfArtifact(file.name), evidence: JSON.parse(file.text) as Evidence }));
+  }
+
+  /** The `lcov.info` files of a run, one per part. */
+  async coverage(run: RunInfo, pattern: string, expectedParts?: number): Promise<string[]> {
+    return (await this.artifactTexts(run, pattern, expectedParts)).map((file) => file.text);
+  }
+
+  /** Throws MissingEvidenceError when there is none, or fewer than the job's parts. */
+  private async artifactTexts(run: RunInfo, pattern: string, expectedParts?: number): Promise<{ name: string; text: string }[]> {
+    const re = new RegExp(pattern);
+    const names = (await this.gh.listArtifacts(run.id)).filter((n) => re.test(n));
+    if (names.length === 0) throw new MissingEvidenceError(`run ${run.url} succeeded but uploaded no artifact matching ${pattern}`);
+    if (expectedParts !== undefined && names.length !== expectedParts) {
+      throw new MissingEvidenceError(`run ${run.url} has ${names.length} artifact(s) matching ${pattern} for ${expectedParts} job part(s)`);
+    }
+    const out: { name: string; text: string }[] = [];
     for (const name of names) {
       const text = await this.gh.downloadArtifact(run.id, name);
-      if (text === null) return null;
-      out.push(JSON.parse(text) as Evidence);
+      if (text === null) throw new MissingEvidenceError(`artifact ${name} of ${run.url} is gone`);
+      out.push({ name, text });
     }
     return out;
   }
 
-  async coverage(run: RunInfo, artifactName: string): Promise<string[] | null> {
-    const names = (await this.gh.listArtifacts(run.id)).filter((n) => n.startsWith(`coverage-${artifactName}`));
-    if (names.length === 0) return null;
-    const out: string[] = [];
-    for (const name of names) {
-      const text = await this.gh.downloadArtifact(run.id, name);
-      if (text === null) return null;
-      out.push(text);
-    }
-    return out;
-  }
-
+  /** One retry at most: for no result, and for a test failure when the request asks. */
   private async runWithRetry(request: RunRequest): Promise<RunResult> {
     const first = await this.runOnce(request);
-    if (!first.noResult) return first;
-    return this.runOnce({ ...request, label: `${request.label}/retry-1` }, request);
+    if (first.noResult || (request.retryOnTestFailure === true && first.testFailed)) {
+      return this.runOnce({ ...request, label: `${request.label}/retry-1` }, request);
+    }
+    return first;
   }
 
   private async runOnce(request: RunRequest, original: RunRequest = request): Promise<RunResult> {
@@ -96,7 +121,8 @@ export class Timekeeper {
       run = await this.gh.getRun(started.id);
     }
     const jobs = await this.gh.listJobs(run.id);
-    return { request: original, run, jobs, noResult: isNoResult(run.conclusion, jobs) };
+    const noResult = isNoResult(run.conclusion, jobs);
+    return { request: original, run, jobs, noResult, testFailed: !noResult && hasTestFailure(jobs) };
   }
 
   /** Reuse a run with this label; dispatch only when there is none and none may be on its way. */

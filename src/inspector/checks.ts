@@ -172,9 +172,9 @@ export function checkDiff(diff: string): CheckOutcome {
     : { name: "diff-clean", pass: false, detail: problems.join("; ") };
 }
 
-/** The planted bug must make the changed job fail; a cancelled run says nothing. */
-export function checkPlantedBug(conclusion: string | null, runUrl: string): CheckOutcome {
-  if (conclusion === "failure") return { name: "planted-bug-caught", pass: true, detail: `the changed job failed on the bug (${runUrl})` };
+/** The planted bug must make the changed job fail in its test step; a bug that breaks the build, or a cancelled run, says nothing. */
+export function checkPlantedBug(conclusion: string | null, failedInTestStep: boolean, runUrl: string): CheckOutcome {
+  if (conclusion === "failure" && failedInTestStep) return { name: "planted-bug-caught", pass: true, detail: `the changed job failed in its test step on the bug (${runUrl})` };
   return {
     name: "planted-bug-caught",
     pass: false,

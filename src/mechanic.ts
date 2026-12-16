@@ -21,11 +21,12 @@ export interface TirionLauncher {
   launch(launch: TirionLaunch): Promise<TirionExit>;
 }
 
-/** The parts of Tirion's `--format result-json` output that we read. */
+/** The parts of Tirion 0.5.0's `--format result-json` file that we read. `denials` is a count, not a list. */
 export interface TirionResult {
-  tools?: { denials?: unknown[] };
-  usage?: { turn?: { estimated_usd_micros?: number } };
-  [key: string]: unknown;
+  exit_code?: number;
+  outcome?: { status?: string };
+  tools?: { calls?: number; successes?: number; errors?: number; denials?: number };
+  usage?: { turn?: { estimated_usd_micros?: number | null } };
 }
 
 export interface MechanicOutcome {
@@ -34,7 +35,7 @@ export interface MechanicOutcome {
   /** Why the run cannot be trusted: a denied command, a timeout, an error. */
   problem: string | null;
   costMicros: number;
-  denials: unknown[];
+  denials: number;
 }
 
 export interface MechanicOptions {
@@ -82,7 +83,7 @@ export class Mechanic {
       const exit = await this.launcher.launch({ ...task, resultFile });
       if (exit.exitCode === 0) {
         const result = this.readResult(task.sessionId, resultFile);
-        return result ?? this.failed(task.sessionId, "Tirion exited 0 but wrote no result file");
+        return result ?? this.failed(task.sessionId, "Tirion exited 0 but its result file does not say completed");
       }
       if (exit.exitCode === 1 && ANOTHER_PROCESS.test(`${exit.stderr}\n${exit.stdout}`)) {
         // Tirion is still running from before we were killed. Wait and look again.
@@ -99,21 +100,27 @@ export class Mechanic {
     }
   }
 
+  /**
+   * A result file is not proof that the work is done: failed and timed-out runs write one, and so does a launch
+   * that is refused because the session still runs, over the same path. The work is done only when
+   * `exit_code` is 0 and `outcome.status` is `completed`. Any other file means "not done yet".
+   */
   private readResult(sessionId: string, resultFile: string): MechanicOutcome | null {
     if (!existsSync(resultFile)) return null;
     const result = readJson<TirionResult>(resultFile);
-    if (result === null) return null; // torn write: treat as not there yet
-    const denials = result.tools?.denials ?? [];
+    if (result === null) return null; // torn write
+    if (result.exit_code !== 0 || result.outcome?.status !== "completed") return null;
+    const denials = result.tools?.denials ?? 0;
     return {
       sessionId,
-      ok: denials.length === 0,
-      problem: denials.length === 0 ? null : `Tirion was denied ${denials.length} command(s); a person must decide`,
+      ok: denials === 0,
+      problem: denials === 0 ? null : `Tirion was denied ${denials} command(s); a person must decide`,
       costMicros: result.usage?.turn?.estimated_usd_micros ?? 0,
       denials,
     };
   }
 
   private failed(sessionId: string, problem: string): MechanicOutcome {
-    return { sessionId, ok: false, problem, costMicros: 0, denials: [] };
+    return { sessionId, ok: false, problem, costMicros: 0, denials: 0 };
   }
 }

@@ -2,17 +2,12 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AnalystContext, BugReport, Pitch } from "./agents.ts";
 import { checkDiff, checkPlantedBug, compareCoverage, compareTests } from "./inspector/checks.ts";
+import { WHOLE_PIPELINE, partOfJob, targetFor, type Target } from "./targets.ts";
 import type { Mechanic, MechanicOutcome } from "./mechanic.ts";
 import type { CostLedger, EventLog, ExperimentStore, RunDir } from "./store.ts";
 import { applyMeasured, simulateStage, type SimJob } from "./timekeeper/calculator.ts";
-import {
-  judgePipeline,
-  judgeRound,
-  slowestPartMs,
-  type PipelineRun,
-  type Sample,
-} from "./timekeeper/rules.ts";
-import type { RunResult, Timekeeper } from "./timekeeper/timekeeper.ts";
+import { jobDurationMs, judgePipeline, judgeRound, runsPerSide, type PipelineRun, type Sample } from "./timekeeper/rules.ts";
+import { MissingEvidenceError, type RunRequest, type RunResult, type Timekeeper } from "./timekeeper/timekeeper.ts";
 import type {
   CheckoutPort,
   CheckOutcome,
@@ -21,6 +16,7 @@ import type {
   GitHubPort,
   InspectionResult,
   RoundResult,
+  RunInfo,
   Verdict,
 } from "./types.ts";
 import { sleep } from "./util.ts";
@@ -31,7 +27,7 @@ export interface PitchSource {
 }
 
 export interface BugSource {
-  describeBug(input: { diff: string; driverDir: string; only: string }): Promise<BugReport>;
+  describeBug(input: { diff: string; driverDir: string; only: string; avoid?: string[] }): Promise<BugReport>;
   costUsd: number;
 }
 
@@ -43,6 +39,10 @@ export interface ExperimentConfig {
   maxGateFixes: number;
   gatePollMs: number;
   gateTimeoutMs: number;
+  /** The most test jobs running or waiting at once. */
+  maxJobs: number;
+  /** Node versions for the timing rounds: round 1 on the first, round 2 on the second. */
+  nodes: number[];
   /** Jobs of one run of `only` on the old version. */
   jobsPerRun: (only: string) => number;
   /** A typical run's jobs, for the Analyst and the calculator. */
@@ -224,90 +224,128 @@ export class Experiment {
     }
   }
 
-  // 4 and 6. time
+  private targetOf(record: ExperimentRecord, round: number): Target {
+    const pick = record.pick!.pick;
+    if (pick.kind === "pipeline") return WHOLE_PIPELINE;
+    const nodes = this.d.config.nodes;
+    return targetFor(pick.db, nodes[Math.min(round, nodes.length) - 1]!);
+  }
+
+  private nodeLabel(record: ExperimentRecord, round: number): string {
+    return record.pick!.pick.kind === "pipeline" ? "" : ` (node ${this.d.config.nodes[Math.min(round, this.d.config.nodes.length) - 1]})`;
+  }
+
+  // 4 and 6. time: round 1 on the first Node version, round 2 on the second
   private async time(id: string, round: number): Promise<string> {
     const record = this.rec(id);
     if (record.rounds.some((r) => r.round === round)) return `round ${round} already done`;
     const pick = record.pick!.pick;
     if (round === 2 && pick.kind === "pipeline") return "pipeline change: one combined round only";
-    const result = pick.kind === "pipeline" ? await this.timePipeline(id, record) : await this.timeJob(id, record, round);
+    let result: RoundResult;
+    try {
+      result = pick.kind === "pipeline" ? await this.timePipeline(id, record) : await this.timeJob(id, record, round);
+    } catch (error) {
+      if (error instanceof MissingEvidenceError) {
+        this.conclude(id, "YOUR_CALL", error.message);
+        return `evidence missing: ${error.message}`;
+      }
+      throw error;
+    }
     this.d.store.update(id, (r) => {
       r.rounds.push(result);
     });
-    if (!result.pass) this.conclude(id, "THROWN_OUT", `round ${round}: ${result.reason}`);
-    return `round ${round}: ${result.pass ? "passed" : "failed"}, ${result.reason}`;
+    if (!result.pass) {
+      this.conclude(id, result.needsPerson ? "YOUR_CALL" : "THROWN_OUT", `round ${round}: ${result.reason}`);
+      return `round ${round}: failed, ${result.reason}`;
+    }
+    if (round === 2) {
+      // Round 2 is on the other Node version: the same tests and coverage must hold there too.
+      let checks: CheckOutcome[];
+      try {
+        checks = await this.evidenceChecks(id, this.rec(id), 2);
+      } catch (error) {
+        if (!(error instanceof MissingEvidenceError)) throw error;
+        this.conclude(id, "YOUR_CALL", error.message);
+        return `evidence missing: ${error.message}`;
+      }
+      const inspection = this.d.store.update(id, (r) => {
+        r.inspection!.checks.push(...checks);
+        r.inspection!.pass = r.inspection!.checks.every((c) => c.pass);
+      }).inspection!;
+      if (!inspection.pass) this.concludeInspection(id, inspection.checks);
+    }
+    return `round ${round}: passed, ${result.reason}`;
+  }
+
+  private concludeInspection(id: string, checks: CheckOutcome[]): void {
+    const failed = checks.filter((check) => !check.pass).map((check) => `${check.name} (${check.detail})`);
+    this.conclude(id, "THROWN_OUT", `the Inspector caught it: ${failed.join("; ")}`);
   }
 
   private async timeJob(id: string, record: ExperimentRecord, round: number): Promise<RoundResult> {
     const { pick } = record.pick!;
+    const target = this.targetOf(record, round);
     const branch = record.change!.branch;
-    const oldWeight = this.d.config.jobsPerRun(pick.only);
+    const jobRegex = new RegExp(target.jobRegex);
+    const oldWeight = this.d.config.jobsPerRun(target.only);
     const newWeight = oldWeight * (pick.modification.split ?? 1);
+    // One batch, started together. Never more runs afterwards.
+    const perSide = runsPerSide(this.d.config.maxJobs, oldWeight, newWeight);
+    const requests: RunRequest[] = [];
+    for (let i = 1; i <= perSide; i++) {
+      requests.push({ ref: this.d.config.baseRef, only: target.only, label: `${id}/time-${round}/old-${i}`, jobs: oldWeight });
+      requests.push({ ref: branch, only: target.only, label: `${id}/time-${round}/new-${i}`, jobs: newWeight, retryOnTestFailure: true });
+    }
+    const results = await this.d.timekeeper.runMany(requests);
     const samples: Sample[] = [];
     const used: { old: RunResult[]; new: RunResult[] } = { old: [], new: [] };
-    const runUrls: string[] = [];
-    let perSide = 5;
-    let done = 0;
-    for (;;) {
-      const requests = [];
-      for (let i = done + 1; i <= perSide; i++) {
-        requests.push({ ref: this.d.config.baseRef, only: pick.only, label: `${id}/time-${round}/old-${i}`, jobs: oldWeight });
-        requests.push({ ref: branch, only: pick.only, label: `${id}/time-${round}/new-${i}`, jobs: newWeight });
+    const runUrls = results.map((r) => r.run.url);
+    for (const result of results) {
+      const side = result.request.label.includes("/old-") ? "old" : "new";
+      if (result.noResult) continue;
+      if (result.testFailed) {
+        if (side === "new") return this.failedRound(round, `the new version fails its tests (${result.run.url}), also on a second run`, runUrls, used);
+        continue; // a failing old run is no result
       }
-      done = perSide;
-      const results = await this.d.timekeeper.runMany(requests);
-      for (const result of results) {
-        const side = result.request.label.includes("/old-") ? "old" : "new";
-        runUrls.push(result.run.url);
-        if (result.noResult) continue;
-        if (result.run.conclusion !== "success") {
-          if (side === "new") return this.failedRound(round, `a run on the new version failed (${result.run.url})`, runUrls, used);
-          continue; // a failing old run is no result
-        }
-        const parts = result.jobs.filter((job) => new RegExp(pick.jobPattern).test(job.name));
-        const evidence = await this.d.timekeeper.evidence(result.run, pick.artifactName);
-        if (parts.length === 0 || evidence === null) continue;
-        const cpu = [...new Set(evidence.map((e) => e.cpu))].sort().join(" + ");
-        samples.push({ side, cpu, durationMs: slowestPartMs(parts), runUrl: result.run.url });
-        used[side].push(result);
-      }
-      const decision = judgeRound(samples);
-      if (decision.status === "need_more") {
-        perSide++;
-        continue;
-      }
-      if (decision.status === "inconclusive") return this.failedRound(round, decision.reason, runUrls, used);
-      const jobs = this.d.config.jobTable();
-      const ratio = decision.newMedianMs / decision.oldMedianMs;
-      const after = applyMeasured(jobs, pick.modification.match, pick.modification.split ?? 1, ratio);
-      const calculatorFaster = simulateStage(after) < simulateStage(jobs);
-      const pass = decision.fasterEnough && calculatorFaster;
-      return {
-        round,
-        pass,
-        reason: pass
-          ? `new median ${Math.round(decision.newMedianMs / 1000)}s against ${Math.round(decision.oldMedianMs / 1000)}s on ${decision.cpu}, ${(decision.reduction * 100).toFixed(1)}% lower; the calculator agrees`
-          : !decision.fasterEnough
-            ? `only ${(decision.reduction * 100).toFixed(1)}% lower on ${decision.cpu} (10% needed)`
-            : "the calculator says the whole stage does not get faster",
-        cpu: decision.cpu,
-        oldMedianMs: decision.oldMedianMs,
-        newMedianMs: decision.newMedianMs,
-        reduction: decision.reduction,
-        calculatorFaster,
-        runUrls,
-        oldRunIds: used.old.map((r) => r.run.id),
-        newRunIds: used.new.map((r) => r.run.id),
-      };
+      if (result.run.conclusion !== "success") continue;
+      const parts = result.jobs.filter((job) => jobRegex.test(job.name));
+      const evidence = await this.d.timekeeper.evidence(result.run, target.evidenceRegex, parts.length);
+      const slowest = parts.reduce((a, b) => (jobDurationMs(b) > jobDurationMs(a) ? b : a));
+      const forSlowest = evidence.find((e) => e.part === partOfJob(slowest.name));
+      if (!forSlowest) throw new MissingEvidenceError(`run ${result.run.url} has no evidence for ${slowest.name}`);
+      samples.push({ side, cpu: forSlowest.evidence.cpu, durationMs: jobDurationMs(slowest), runUrl: result.run.url });
+      used[side].push(result);
     }
+    const decision = judgeRound(samples);
+    if (decision.status === "too_few") {
+      return { ...this.failedRound(round, `${decision.reason}: not enough usable runs to decide`, runUrls, used), needsPerson: true };
+    }
+    const jobs = this.d.config.jobTable();
+    const ratio = decision.newMedianMs / decision.oldMedianMs;
+    const after = applyMeasured(jobs, pick.modification.match, pick.modification.split ?? 1, ratio);
+    const calculatorFaster = simulateStage(after) < simulateStage(jobs);
+    const pass = decision.fasterEnough && calculatorFaster;
+    const basis = decision.cpu === null ? "all runs" : decision.cpu;
+    return {
+      round,
+      pass,
+      reason: pass
+        ? `new median ${Math.round(decision.newMedianMs / 1000)}s against ${Math.round(decision.oldMedianMs / 1000)}s on ${basis}, ${(decision.reduction * 100).toFixed(1)}% lower; the calculator agrees`
+        : !decision.fasterEnough
+          ? `only ${(decision.reduction * 100).toFixed(1)}% lower on ${basis} (10% needed)`
+          : "the calculator says the whole stage does not get faster",
+      cpu: decision.cpu,
+      oldMedianMs: decision.oldMedianMs,
+      newMedianMs: decision.newMedianMs,
+      reduction: decision.reduction,
+      calculatorFaster,
+      runUrls,
+      oldRunIds: used.old.map((r) => r.run.id),
+      newRunIds: used.new.map((r) => r.run.id),
+    };
   }
 
-  private failedRound(
-    round: number,
-    reason: string,
-    runUrls: string[],
-    used: { old: RunResult[]; new: RunResult[] },
-  ): RoundResult {
+  private failedRound(round: number, reason: string, runUrls: string[], used: { old: RunResult[]; new: RunResult[] }): RoundResult {
     return {
       round,
       pass: false,
@@ -356,26 +394,21 @@ export class Experiment {
   private async inspect(id: string): Promise<string> {
     const record = this.rec(id);
     if (record.inspection) return "already inspected";
-    const { pick } = record.pick!;
     const { branch } = record.change!;
-    const round = record.rounds[0]!;
     const checks: CheckOutcome[] = [];
-    const [oldEvidence, newEvidence, oldCoverage, newCoverage] = await Promise.all([
-      this.collect(round.oldRunIds, (run) => this.d.timekeeper.evidence(run, pick.artifactName)),
-      this.collect(round.newRunIds, (run) => this.d.timekeeper.evidence(run, pick.artifactName)),
-      this.collect(round.oldRunIds, (run) => this.d.timekeeper.coverage(run, pick.artifactName)),
-      this.collect(round.newRunIds, (run) => this.d.timekeeper.coverage(run, pick.artifactName)),
-    ]);
-    this.saveEvidence(id, round, { oldEvidence, newEvidence, oldCoverage, newCoverage });
-    checks.push(compareTests(oldEvidence, newEvidence));
-    checks.push(compareCoverage(oldCoverage, newCoverage, pick.driverDir));
+    try {
+      checks.push(...(await this.evidenceChecks(id, record, 1)));
+    } catch (error) {
+      if (!(error instanceof MissingEvidenceError)) throw error;
+      this.conclude(id, "YOUR_CALL", error.message);
+      return `evidence missing: ${error.message}`;
+    }
     const diff = await this.d.checkout.diff(branch, this.d.config.baseRef);
     checks.push(checkDiff(diff));
     const bug = await this.plantBug(id, record, diff);
     checks.push(bug.check);
-    const pass = checks.every((check) => check.pass);
     const inspection: InspectionResult = {
-      pass,
+      pass: checks.every((check) => check.pass),
       checks,
       bug: bug.report ? { file: bug.report.file, description: bug.report.description } : null,
       suspicions: bug.report?.suspicions ?? [],
@@ -383,20 +416,33 @@ export class Experiment {
     this.d.store.update(id, (r) => {
       r.inspection = inspection;
     });
-    if (!pass) {
-      const failed = checks.filter((check) => !check.pass).map((check) => `${check.name} (${check.detail})`);
-      this.conclude(id, "THROWN_OUT", `the Inspector caught it: ${failed.join("; ")}`);
+    if (bug.needsPerson) {
+      this.conclude(id, "YOUR_CALL", `no planted bug reached the test step: ${bug.check.detail}`);
+    } else if (!inspection.pass) {
+      this.concludeInspection(id, checks);
     }
-    return pass ? "all four checks hold" : `failed: ${checks.filter((c) => !c.pass).map((c) => c.name).join(", ")}`;
+    return inspection.pass ? "the checks of round 1 hold" : `failed: ${checks.filter((c) => !c.pass).map((c) => c.name).join(", ")}`;
   }
 
-  private async collect<T>(runIds: number[], read: (run: import("./types.ts").RunInfo) => Promise<T[] | null>): Promise<T[][]> {
-    const out: T[][] = [];
-    for (const runId of runIds) {
-      const data = await read(await this.d.gh.getRun(runId));
-      if (data !== null) out.push(data);
-    }
-    return out;
+  /** The same tests passed and the same code was covered, in one round's runs, old against new. */
+  private async evidenceChecks(id: string, record: ExperimentRecord, roundNo: number): Promise<CheckOutcome[]> {
+    const round = record.rounds.find((r) => r.round === roundNo)!;
+    const target = this.targetOf(record, roundNo);
+    const label = this.nodeLabel(record, roundNo);
+    const read = async <T>(runIds: number[], get: (run: RunInfo) => Promise<T>): Promise<T[]> => {
+      const out: T[] = [];
+      for (const runId of runIds) out.push(await get(await this.d.gh.getRun(runId)));
+      return out;
+    };
+    const evidence = (run: RunInfo) => this.d.timekeeper.evidence(run, target.evidenceRegex);
+    const coverage = (run: RunInfo) => this.d.timekeeper.coverage(run, target.coverageRegex);
+    const oldEvidence = (await read(round.oldRunIds, evidence)).map((parts) => parts.map((p) => p.evidence));
+    const newEvidence = (await read(round.newRunIds, evidence)).map((parts) => parts.map((p) => p.evidence));
+    const oldCoverage = await read(round.oldRunIds, coverage);
+    const newCoverage = await read(round.newRunIds, coverage);
+    this.saveEvidence(id, round, { oldEvidence, newEvidence, oldCoverage, newCoverage });
+    const rename = (check: CheckOutcome): CheckOutcome => ({ ...check, name: `${check.name}${label}` });
+    return [rename(compareTests(oldEvidence, newEvidence)), rename(compareCoverage(oldCoverage, newCoverage, target.driverDir))];
   }
 
   /** GitHub deletes some artifacts after a day, so keep copies. */
@@ -409,41 +455,58 @@ export class Experiment {
     mkdirSync(dir, { recursive: true });
     const write = (side: string, ids: number[], evidence: Evidence[][], coverage: string[][]) => {
       ids.slice(0, evidence.length).forEach((runId, i) => {
-        writeFileSync(join(dir, `${side}-${runId}-evidence.json`), JSON.stringify(evidence[i]));
-        writeFileSync(join(dir, `${side}-${runId}-lcov.info`), (coverage[i] ?? []).join("\n"));
+        writeFileSync(join(dir, `round${round.round}-${side}-${runId}-evidence.json`), JSON.stringify(evidence[i]));
+        writeFileSync(join(dir, `round${round.round}-${side}-${runId}-lcov.info`), (coverage[i] ?? []).join("\n"));
       });
     };
     write("old", round.oldRunIds, data.oldEvidence, data.oldCoverage);
     write("new", round.newRunIds, data.newEvidence, data.newCoverage);
   }
 
-  private async plantBug(id: string, record: ExperimentRecord, diff: string): Promise<{ check: CheckOutcome; report: BugReport | null }> {
+  /**
+   * The Inspector describes a bug; the Mechanic plants it on a throwaway branch; the changed job must fail in its test step.
+   * A bug that fails the build says nothing: ask for a different one once, then a person decides.
+   */
+  private async plantBug(id: string, record: ExperimentRecord, diff: string): Promise<{ check: CheckOutcome; report: BugReport | null; needsPerson: boolean }> {
     const { pick } = record.pick!;
-    const bugBranch = `${record.change!.branch}-bug`;
-    let report: BugReport;
-    const cached = record.intents["bug"];
-    if (cached !== undefined) {
-      report = JSON.parse(cached) as BugReport;
-    } else {
-      const before = this.d.inspector.costUsd;
-      report = await this.d.inspector.describeBug({ diff, driverDir: pick.driverDir, only: pick.only });
-      this.d.ledger.record(`${id}/inspector`, this.d.inspector.costUsd - before, "omega");
-      this.d.store.intents(id).set("bug", JSON.stringify(report));
+    const target = this.targetOf(record, 1);
+    const weight = this.d.config.jobsPerRun(target.only) * (pick.modification.split ?? 1);
+    const avoid: string[] = [];
+    let report: BugReport | null = null;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const suffix = attempt === 1 ? "" : `-${attempt}`;
+      const cached = this.rec(id).intents[`bug${suffix}`];
+      if (cached !== undefined) {
+        report = JSON.parse(cached) as BugReport;
+      } else {
+        const before = this.d.inspector.costUsd;
+        report = await this.d.inspector.describeBug({ diff, driverDir: target.driverDir, only: target.only, avoid });
+        this.d.ledger.record(`${id}/inspector${suffix}`, this.d.inspector.costUsd - before, "omega");
+        this.d.store.intents(id).set(`bug${suffix}`, JSON.stringify(report));
+      }
+      const bugBranch = `${record.change!.branch}-bug${suffix}`;
+      await this.d.checkout.prepareBranch(bugBranch, record.change!.branch);
+      const sessionId = `${id}-plant${suffix}`;
+      const outcome = await this.d.mechanic.run({
+        sessionId,
+        prompt: `Plant this bug on this throwaway branch. Edit only ${report.file}. ${report.instruction}`,
+        cwd: this.d.checkout.dir(),
+      });
+      this.trackCost(id, `plant${suffix}`, outcome);
+      if (!outcome.ok) {
+        return { check: { name: "planted-bug-caught", pass: false, detail: outcome.problem ?? "the Mechanic could not plant the bug" }, report, needsPerson: true };
+      }
+      await this.d.checkout.commitAndPush(bugBranch, `Planted bug (never merged)\n\nTirion-Session: ${sessionId}`);
+      const [result] = await this.d.timekeeper.runMany([{ ref: bugBranch, only: target.only, label: `${id}/plant${suffix}`, jobs: weight }]);
+      if (!result!.noResult) return { check: checkPlantedBug(result!.run.conclusion, result!.testFailed, result!.run.url), report, needsPerson: false };
+      const step = result!.jobs.find((job) => job.failedStep !== null)?.failedStep ?? result!.run.conclusion ?? "unknown";
+      avoid.push(`"${report.description}" failed before the tests ran, at step "${step}"; choose a bug that compiles and only breaks behaviour`);
     }
-    // A throwaway branch that is never merged and never gets a pull request.
-    await this.d.checkout.prepareBranch(bugBranch, record.change!.branch);
-    const sessionId = `${id}-plant`;
-    const outcome = await this.d.mechanic.run({
-      sessionId,
-      prompt: `Plant this bug on this throwaway branch. Edit only ${report.file}. ${report.instruction}`,
-      cwd: this.d.checkout.dir(),
-    });
-    this.trackCost(id, "plant", outcome);
-    if (!outcome.ok) return { check: { name: "planted-bug-caught", pass: false, detail: outcome.problem ?? "the Mechanic could not plant the bug" }, report };
-    await this.d.checkout.commitAndPush(bugBranch, `Planted bug (never merged)\n\nTirion-Session: ${sessionId}`);
-    const weight = this.d.config.jobsPerRun(pick.only) * (pick.modification.split ?? 1);
-    const [result] = await this.d.timekeeper.runMany([{ ref: bugBranch, only: pick.only, label: `${id}/plant`, jobs: weight }]);
-    return { check: checkPlantedBug(result!.run.conclusion, result!.run.url), report };
+    return {
+      check: { name: "planted-bug-caught", pass: false, detail: `neither planted bug reached the test step (${avoid.join("; ")})` },
+      report,
+      needsPerson: true,
+    };
   }
 
   // 7. merge

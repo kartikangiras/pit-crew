@@ -15,6 +15,8 @@ export interface JobInfo {
   startedAt: string | null;
   completedAt: string | null;
   conclusion: string | null;
+  /** Name of the first step that failed, or null. GitHub's jobs API lists the steps. */
+  failedStep: string | null;
 }
 
 export interface PullRequest {
@@ -69,6 +71,8 @@ export interface Modification {
   split?: number;
   /** Start-up time that every part repeats when splitting. Default 120000. */
   setupMs?: number;
+  /** Matching jobs become ready this long after the first job is queued, so that others get machines first. */
+  readyAfterMs?: number;
   /** Multiply the duration of each matching job by this. */
   scale?: number;
   /** Set the duration of each matching job to this. */
@@ -78,14 +82,8 @@ export interface Modification {
 export interface Pick {
   idea: string;
   kind: "job" | "pipeline";
-  /** The `only` value that runs the changed job, such as `oracle-22`. */
-  only: string;
-  /** Regular expression for the job names of the changed job, as GitHub reports them. */
-  jobPattern: string;
-  /** Artifact name suffix, such as `oracle-node-22-linux`; parts add their own suffix. */
-  artifactName: string;
-  /** The driver folder of this database, for the coverage check. */
-  driverDir: string;
+  /** The database, such as `oracle`. Plain code works out job names, artifacts and driver folder from it. */
+  db: string;
   modification: Modification;
   expectation: string;
   /** The task for the Mechanic. */
@@ -104,6 +102,8 @@ export interface RoundResult {
   runUrls: string[];
   oldRunIds: number[];
   newRunIds: number[];
+  /** Only a person can settle this round: too few usable runs. */
+  needsPerson?: boolean;
 }
 
 export interface CheckOutcome {

@@ -8,7 +8,7 @@ import { checkDiff, checkPlantedBug, compareCoverage, compareTests, parseLcov } 
 import { Mechanic, type TirionExit, type TirionLauncher } from "../src/mechanic.ts";
 import { CostLedger, EventLog, RunDir } from "../src/store.ts";
 import { applyModification, applyMeasured, estimateChange, simulateStage } from "../src/timekeeper/calculator.ts";
-import { isNoResult, judgePipeline, judgeRound, stageDurationMs, type Sample } from "../src/timekeeper/rules.ts";
+import { isNoResult, judgePipeline, stageDurationMs } from "../src/timekeeper/rules.ts";
 import { Timekeeper } from "../src/timekeeper/timekeeper.ts";
 import type { GitHubPort, JobInfo, RunInfo } from "../src/types.ts";
 import { PICK, jobTable } from "../src/fakes/harness.ts";
@@ -17,39 +17,13 @@ import { formatDuration, median, readJsonLines } from "../src/util.ts";
 const tmp = () => mkdtempSync(join(tmpdir(), "pitcrew-unit-"));
 
 describe("keep-or-drop rules", () => {
-  const sample = (side: "old" | "new", cpu: string, durationMs: number): Sample => ({ side, cpu, durationMs, runUrl: "u" });
-
-  it("compares only runs on the same CPU, three or more on each side", () => {
-    const samples = [
-      ...[100, 100, 100].map((d) => sample("old", "A", d)),
-      ...[80, 80, 80].map((d) => sample("new", "A", d)),
-      ...[50, 50, 50].map((d) => sample("new", "B", d)), // another CPU: ignored
-    ];
-    const decision = judgeRound(samples);
-    expect(decision).toMatchObject({ status: "decided", cpu: "A", fasterEnough: true });
-  });
-
-  it("asks for another pair of runs until it has three on a CPU, up to nine", () => {
-    const mixed = [sample("old", "A", 1), sample("old", "B", 1), sample("new", "A", 1), sample("new", "B", 1)];
-    expect(judgeRound(mixed).status).toBe("need_more");
-    const nine = Array.from({ length: 9 }, (_, i) => [sample("old", `o${i}`, 1), sample("new", `n${i}`, 1)]).flat();
-    expect(judgeRound(nine).status).toBe("inconclusive");
-  });
-
-  it("needs a drop of at least 10%", () => {
-    const samples = [
-      ...[100, 100, 100].map((d) => sample("old", "A", d)),
-      ...[91, 91, 91].map((d) => sample("new", "A", d)),
-    ];
-    expect(judgeRound(samples)).toMatchObject({ status: "decided", fasterEnough: false });
-  });
-
   const job = (name: string, wait: number, duration: number): JobInfo => ({
     name,
     createdAt: new Date(0).toISOString(),
     startedAt: new Date(wait).toISOString(),
     completedAt: new Date(wait + duration).toISOString(),
     conclusion: "success",
+    failedStep: null,
   });
 
   it("throws out a pipeline change when an Oracle or SAP job waited over 25 seconds", () => {
@@ -67,7 +41,8 @@ describe("keep-or-drop rules", () => {
   it("treats cancelled runs and jobs that never started as no result", () => {
     expect(isNoResult("cancelled", [])).toBe(true);
     expect(isNoResult("success", [{ ...job("a", 0, 1), startedAt: null }])).toBe(true);
-    expect(isNoResult("failure", [job("a", 0, 1)])).toBe(false);
+    expect(isNoResult("failure", [{ ...job("a", 0, 1), conclusion: "failure", failedStep: "Pull image" }])).toBe(true);
+    expect(isNoResult("failure", [{ ...job("a", 0, 1), conclusion: "failure", failedStep: "Run pnpm run test:ci" }])).toBe(false);
   });
 });
 
@@ -147,15 +122,16 @@ describe("the Inspector's checks", () => {
   });
 
   it("wants the planted bug to fail the job, not to pass or be cancelled", () => {
-    expect(checkPlantedBug("failure", "u").pass).toBe(true);
-    expect(checkPlantedBug("success", "u").pass).toBe(false);
-    expect(checkPlantedBug("cancelled", "u").detail).toContain("no usable result");
+    expect(checkPlantedBug("failure", true, "u").pass).toBe(true);
+    expect(checkPlantedBug("failure", false, "u").pass).toBe(false); // failed before the tests ran
+    expect(checkPlantedBug("success", false, "u").pass).toBe(false);
+    expect(checkPlantedBug("cancelled", false, "u").detail).toContain("no usable result");
   });
 });
 
 describe("the Mechanic wrapper", () => {
   const writeResult = (file: string, body: object) => writeFileSync(file, JSON.stringify(body));
-  const ok = { tools: { denials: [] }, usage: { turn: { estimated_usd_micros: 123 } } };
+  const ok = { exit_code: 0, outcome: { status: "completed" }, tools: { calls: 2, successes: 2, errors: 0, denials: 0 }, usage: { turn: { estimated_usd_micros: 123 } } };
 
   function setup(exits: (TirionExit | ((file: string) => TirionExit))[]) {
     const dir = tmp();
@@ -201,10 +177,28 @@ describe("the Mechanic wrapper", () => {
     expect((await third.mechanic.run(task)).problem).toContain("exited 75");
   });
   it("does not trust exit 0 when a command was denied or no result was written", async () => {
-    const denied = setup([(file) => (writeResult(file, { tools: { denials: [{}] } }), { exitCode: 0, stdout: "", stderr: "" })]);
+    const denied = setup([(file) => (writeResult(file, { ...ok, tools: { calls: 1, successes: 0, errors: 0, denials: 1 } }), { exitCode: 0, stdout: "", stderr: "" })]);
     expect(await denied.mechanic.run(task)).toMatchObject({ ok: false, problem: expect.stringContaining("denied") });
     const silent = setup([{ exitCode: 0, stdout: "", stderr: "" }]);
-    expect((await silent.mechanic.run(task)).problem).toContain("no result file");
+    expect((await silent.mechanic.run(task)).problem).toContain("does not say completed");
+  });
+  it("treats a failed, cancelled or refused-launch result file as not done yet", async () => {
+    const dir = tmp();
+    const failed = { exit_code: 1, outcome: { status: "failed" }, tools: { calls: 1, successes: 1, errors: 0, denials: 0 }, usage: {} };
+    const cancelled = { exit_code: 143, outcome: { status: "cancelled" }, tools: { calls: 0, successes: 0, errors: 0, denials: 0 }, usage: { turn: { estimated_usd_micros: null } } };
+    for (const body of [failed, cancelled]) {
+      writeResult(join(dir, "exp-1-change.result.json"), body);
+      let launched = 0;
+      const mechanic = new Mechanic({ launch: async ({ resultFile }) => (launched++, writeResult(resultFile, ok), { exitCode: 0, stdout: "", stderr: "" }) }, { resultsDir: dir });
+      expect((await mechanic.run(task)).ok).toBe(true);
+      expect(launched).toBe(1); // the file did not count as the answer
+    }
+    rmSync(dir, { recursive: true });
+  });
+  it("reads a null cost as nothing", async () => {
+    const { dir, mechanic } = setup([]);
+    writeResult(join(dir, "exp-1-change.result.json"), { ...ok, usage: { turn: { estimated_usd_micros: null } } });
+    expect(await mechanic.run(task)).toMatchObject({ ok: true, costMicros: 0 });
   });
   it("reports other failures", async () => {
     const { mechanic } = setup([{ exitCode: 2, stdout: "", stderr: "boom" }]);
@@ -319,7 +313,9 @@ describe("agents", () => {
   it("refuses a split into three while the limit is 20 machines", () => {
     expect(() => validatePick({ ...PICK, modification: { match: "o", split: 3 } } as never)).toThrow(/three/);
     expect(() => validatePick({ ...PICK, kind: "x" } as never)).toThrow(/kind/);
-    expect(() => validatePick({ ...PICK, only: "" } as never)).toThrow(/only/);
+    expect(() => validatePick({ ...PICK, db: "Oracle; rm" } as never)).toThrow(/db/);
+    // The model cannot choose the jobs; plain code derives them from the database.
+    expect(validatePick({ ...PICK, modification: { match: ".*", split: 2 } } as never).modification.match).toBe(" / oracle( \\(\\d+\\))?$");
   });
   it("lets the Inspector describe a bug and keeps its suspicions", async () => {
     const model = scriptedModel({ id: "inspector", turns: [JSON.stringify({ file: "a.ts", description: "d", instruction: "i" })] });

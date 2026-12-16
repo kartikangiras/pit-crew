@@ -12,6 +12,8 @@ export interface FakeJobPlan {
   passed?: { file: string; name: string }[];
   lcov?: string;
   conclusion?: "success" | "failure" | "cancelled";
+  /** The first step that failed, such as `pnpm run test:ci` or `Pull image`. */
+  failedStep?: string;
 }
 
 export interface FakeRunPlan {
@@ -53,6 +55,7 @@ interface World {
   gatePolls: Record<string, number>;
   /** Everything that happened, so a test can see that nothing was done twice. */
   events: string[];
+  dispatches: { label: string; only: string; ref: string }[];
 }
 
 const T0 = Date.parse("2026-12-17T01:00:00Z");
@@ -66,7 +69,7 @@ export class FakeGitHub implements GitHubPort {
   }
 
   private world(): World {
-    return readJson<World>(this.o.statePath) ?? { nextRunId: 1000, nextPr: 1, runs: [], prs: [], gatePolls: {}, events: [] };
+    return readJson<World>(this.o.statePath) ?? { nextRunId: 1000, nextPr: 1, runs: [], prs: [], gatePolls: {}, events: [], dispatches: [] };
   }
   private save(world: World): void {
     writeJsonAtomic(this.o.statePath, world);
@@ -74,6 +77,10 @@ export class FakeGitHub implements GitHubPort {
 
   events(): string[] {
     return this.world().events;
+  }
+
+  dispatches(): { label: string; only: string; ref: string }[] {
+    return this.world().dispatches ?? [];
   }
 
   private readFileAt(ref: string) {
@@ -110,6 +117,7 @@ export class FakeGitHub implements GitHubPort {
       startedAtMs: T0 + id * 1000,
     });
     world.events.push(`dispatch:${request.label}`);
+    (world.dispatches ??= []).push({ label: request.label, only: request.only, ref: request.ref });
     this.save(world);
   }
 
@@ -140,7 +148,8 @@ export class FakeGitHub implements GitHubPort {
         createdAt: new Date(created).toISOString(),
         startedAt: job.conclusion === "cancelled" ? null : new Date(started).toISOString(),
         completedAt: new Date(started + job.durationMs).toISOString(),
-        conclusion: job.conclusion ?? run.plan.conclusion,
+        conclusion: job.conclusion ?? "success",
+        failedStep: job.failedStep ?? null,
       };
     });
   }

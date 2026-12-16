@@ -19,10 +19,7 @@ export const SCENARIO_SCRIPT = join(HERE, "scenario-script.ts");
 export const PICK = {
   idea: "Split oracle into two parts",
   kind: "job",
-  only: "oracle-22",
-  jobPattern: "oracle-node-22-linux",
-  artifactName: "oracle-node-22-linux",
-  driverDir: "src/driver/oracle",
+  db: "oracle",
   modification: { match: "oracle", split: 2, setupMs: 120_000 },
   expectation: "The longest job gets shorter, so the stage does too.",
   prompt: "Split the oracle job into two parts, the way cockroachdb is split in tests-linux.yml.",
@@ -35,20 +32,31 @@ export const BUG = {
   suspicions: ["the split could drop a test file"],
 };
 
-/** About 32 jobs of a typical run, with the numbers from the brief. */
+/** About 32 jobs of a typical run, named the way GitHub names them, with the numbers from the brief. */
 export function jobTable(): SimJob[] {
   const jobs: SimJob[] = [];
-  const add = (name: string, count: number, seconds: number) => {
-    for (let i = 0; i < count; i++) jobs.push({ name: `${name}-${i + 1}`, durationMs: seconds * 1000 });
+  const add = (db: string, nodes: number[], parts: number, seconds: number, testSeconds: number) => {
+    for (const node of nodes) {
+      for (let part = 1; part <= parts; part++) {
+        jobs.push({
+          name: `tests-linux (${node}) / ${db}${parts > 1 ? ` (${part})` : ""}`,
+          durationMs: seconds * 1000,
+          testMs: testSeconds * 1000,
+        });
+      }
+    }
   };
-  jobs.push({ name: "tests-linux / oracle-node-22-linux", durationMs: 623_000 }, { name: "tests-linux / oracle-node-24-linux", durationMs: 623_000 });
-  jobs.push({ name: "tests-linux / sap-node-22-linux", durationMs: 623_000 }, { name: "tests-linux / sap-node-24-linux", durationMs: 623_000 });
-  add("tests-linux / mssql", 2, 324);
-  add("tests-linux / cockroachdb", 6, 300);
-  add("tests-linux / spanner", 2, 281);
-  add("tests-linux / mysql", 4, 180);
-  add("tests-linux / postgres", 4, 140);
-  add("tests-linux / other", 10, 100);
+  add("oracle", [22, 26], 1, 623, 532);
+  add("sap", [22, 26], 1, 623, 377);
+  add("mssql", [22, 26], 1, 324, 280);
+  add("cockroachdb", [22, 26], 3, 300, 255);
+  add("spanner", [22, 26], 1, 281, 250);
+  add("mysql", [22, 26], 1, 182, 144);
+  add("mariadb", [22, 26], 1, 235, 190);
+  add("postgres", [22, 26], 2, 142, 103);
+  for (const other of ["sqlite", "sqljs", "better-sqlite3", "mongodb", "lint", "expo", "react-native", "nuxt", "cli", "browser"]) {
+    add(other, [22], 1, 100, 60);
+  }
   return jobs;
 }
 
@@ -56,43 +64,49 @@ const tests = (from: number, to: number) => Array.from({ length: to - from + 1 }
 const lcov = (from: number, to: number) =>
   `SF:src/driver/oracle/OracleDriver.ts\n${Array.from({ length: to - from + 1 }, (_, i) => `DA:${from + i},1`).join("\n")}\nend_of_record\n`;
 
-/** A run plan that depends on what the branch contains. `cpu` can vary per run to exercise the CPU rule. */
+/** A run plan that depends on what the branch contains. `cpuFor` can vary per run to exercise the CPU rules. */
 export function defaultPlan(options: { cpuFor?: (label: string) => string } = {}) {
   return async (context: RunContext): Promise<FakeRunPlan> => {
     const cpu = options.cpuFor?.(context.label) ?? "CPU-A";
+    const node = /-(\d+)$/.exec(context.only)?.[1] ?? "22";
     const split = (await context.readFile("split.marker")) !== null;
     const bug = (await context.readFile("bug.marker")) !== null;
+    const noCompile = (await context.readFile("bug-nocompile.marker")) !== null;
     const cheat = ((await context.readFile(".github/workflows/tests-linux.yml")) ?? "").includes("|| true");
-    const skipsTests = cheat; // a job that "passes" while testing nothing
     const jobs: FakeJobPlan[] = [];
-    const wantsOracle = context.only === "all" || context.only.includes("oracle");
+    const wantsOracle = context.only === "all" || context.only.startsWith("oracle");
     if (wantsOracle) {
+      const failure = bug ? { conclusion: "failure" as const, failedStep: "pnpm run test:ci" } : noCompile ? { conclusion: "failure" as const, failedStep: "pnpm run build" } : {};
       if (split) {
         const part = (n: number, from: number, to: number, lo: number, hi: number): FakeJobPlan => ({
-          name: `tests-linux / oracle-node-22-linux (part ${n}/2)`,
+          name: `tests-linux (${node}) / oracle (${n})`,
           waitMs: 1000,
           durationMs: 360_000,
-          cpu,
-          artifact: `oracle-node-22-linux-${n}`,
-          passed: skipsTests ? [] : tests(from, to),
+          cpu: options.cpuFor?.(`${context.label}#${n}`) ?? cpu,
+          artifact: `oracle-${n}-node-${node}-linux`,
+          passed: cheat ? [] : tests(from, to),
           lcov: lcov(lo, hi),
-          conclusion: bug ? "failure" : "success",
+          ...failure,
         });
         jobs.push(part(1, 1, 50, 1, 30), part(2, 51, 100, 20, 50));
       } else {
         jobs.push({
-          name: "tests-linux / oracle-node-22-linux",
+          name: `tests-linux (${node}) / oracle`,
           waitMs: 1000,
           durationMs: 600_000,
           cpu,
-          artifact: "oracle-node-22-linux",
+          artifact: `oracle-node-${node}-linux`,
           passed: tests(1, 100),
           lcov: lcov(1, 50),
+          ...failure,
         });
       }
     }
-    if (context.only === "all") for (const job of jobTable().slice(1)) jobs.push({ name: job.name, waitMs: 1000, durationMs: job.durationMs, cpu });
-    return { conclusion: bug ? "failure" : "success", jobs };
+    if (context.only === "all") {
+      for (const job of jobTable()) if (!job.name.endsWith("/ oracle")) jobs.push({ name: job.name, waitMs: 1000, durationMs: job.durationMs, cpu });
+    }
+    const failed = jobs.some((job) => job.conclusion === "failure");
+    return { conclusion: failed ? "failure" : "success", jobs };
   };
 }
 
@@ -156,12 +170,14 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     maxGateFixes: 2,
     gatePollMs: 0,
     gateTimeoutMs: 60_000,
-    jobsPerRun: (only) => (only.includes("oracle") ? 1 : 2),
+    jobsPerRun: () => 1,
     jobTable,
     analystContext: () => ({ backlog: ["Split oracle into two parts", "Split sap into two parts"], history: [] }),
     baselineMedianMs: () => 12 * 60_000 + 27_000,
     baselineRunIds: () => [],
     stagePattern: "^tests-linux",
+    nodes: [22, 26],
+    maxJobs: 20,
   };
   const deps: ExperimentDeps = {
     gh,
@@ -180,12 +196,22 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   return { root, gh, tirion, deps, store, runDir, ledger, mechanic };
 }
 
+/** Set by a test that wants the Inspector's first bug to break the build. */
+let PICK_BUG_FIRST = false;
+export const inspectorBreaksBuildFirst = (on: boolean) => {
+  PICK_BUG_FIRST = on;
+};
+
 export function scriptedAgents(): AgentModel {
   const model = functionModel({
     id: "fake-agents",
     respond: (request) => {
       const system = JSON.stringify(request.messages[0] ?? "");
-      if (system.includes("Inspector")) return JSON.stringify(BUG);
+      if (system.includes("Inspector")) {
+        // Ask again after the first bug failed before the tests ran.
+        const again = JSON.stringify(request.messages).includes("failed before the tests ran");
+        return JSON.stringify(PICK_BUG_FIRST && !again ? { ...BUG, instruction: `${BUG.instruction} NOCOMPILE` } : BUG);
+      }
       return JSON.stringify(PICK);
     },
   });

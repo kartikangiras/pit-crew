@@ -1,5 +1,7 @@
 import { runAgent, tool, type ModelProvider } from "@future-agi/omega-core";
-import { applyModification, estimateChange, simulateStage, type SimJob } from "./timekeeper/calculator.ts";
+import { isDatabaseName } from "./targets.ts";
+import { estimateChange, type SimJob } from "./timekeeper/calculator.ts";
+import { formatDuration } from "./util.ts";
 import type { Modification, Pick } from "./types.ts";
 
 /** How Omega's agents get their model: `OMEGA_MODEL` for real, a `scriptedModel` in tests. */
@@ -63,9 +65,17 @@ export interface Pitch {
 
 const ANALYST_INSTRUCTIONS = `You are the Analyst of Pit Crew. Pick ONE change that makes the test stage of the TypeORM
 pipeline faster. Use the calculator tool to test the idea before you answer: it simulates the stage with 20 machines.
-Answer with one JSON object: {"idea","kind":"job"|"pipeline","only","jobPattern","artifactName","driverDir",
-"modification":{"match","split"?,"scale"?,"durationMs"?,"setupMs"?},"expectation","prompt"}.
+Answer with one JSON object: {"idea","kind":"job"|"pipeline","db","modification":{"match","split"?,"scale"?,"durationMs"?,"setupMs"?,"readyAfterMs"?},"expectation","prompt"}.
+"db" is the database of a job change, such as "oracle"; plain code works out the job names, artifacts and driver folder, so never name them.
+"kind":"pipeline" is for a change to the order or number of jobs: "match" is a regular expression for the jobs it changes and "readyAfterMs" makes them wait so that others start first.
 "prompt" is the exact task for the Mechanic, who edits files in the fork. Never split into three parts while the limit is 20 machines.`;
+
+/** Every job with its time and how much of it is tests, for the Analyst's prompt. */
+export function describeJobs(jobs: readonly SimJob[]): string {
+  return jobs
+    .map((job) => `- ${job.name}: ${formatDuration(job.durationMs)} in all${job.testMs === undefined ? "" : `, ${formatDuration(job.testMs)} of tests`}`)
+    .join("\n");
+}
 
 /** The Analyst: an Omega agent with a model. Its estimate is recomputed by plain code, never taken from the model. */
 export class Analyst {
@@ -85,6 +95,7 @@ export class Analyst {
         type: "object",
         properties: {
           match: { type: "string", description: "Regular expression for the job names to change" },
+          readyAfterMs: { type: "number", description: "Matching jobs become ready this long after the first job is queued" },
           split: { type: "number", description: "Number of parts to split each job into" },
           scale: { type: "number", description: "Multiply each job's duration by this" },
           durationMs: { type: "number", description: "Set each job's duration to this" },
@@ -104,6 +115,7 @@ export class Analyst {
         this.model,
         { name: "Analyst", instructions: ANALYST_INSTRUCTIONS, tools: [calculator] },
         [
+          `Jobs of a typical run:\n${describeJobs(context.jobs)}`,
           `Backlog (try these first, in order):\n${context.backlog.map((idea, i) => `${i + 1}. ${idea}`).join("\n")}`,
           `Finished so far:\n${context.history.join("\n") || "nothing yet"}`,
           context.notes ? `Notes:\n${context.notes}` : "",
@@ -121,7 +133,7 @@ export class Analyst {
         continue;
       }
       const estimate = estimateChange(context.jobs, pick.modification);
-      if (pick.kind === "job" && !(estimate.estimateMs < estimate.baselineMs)) {
+      if (!(estimate.estimateMs < estimate.baselineMs)) {
         feedback = `The calculator says "${pick.idea}" does not make the stage faster (${Math.round(estimate.baselineMs)} ms to ${Math.round(estimate.estimateMs)} ms). Pick another idea.`;
         continue;
       }
@@ -133,7 +145,7 @@ export class Analyst {
 
 function cleanModification(args: Record<string, unknown>): Modification {
   const mod: Modification = { match: String(args.match ?? "") };
-  for (const key of ["split", "scale", "durationMs", "setupMs"] as const) {
+  for (const key of ["split", "scale", "durationMs", "setupMs", "readyAfterMs"] as const) {
     const value = args[key];
     if (typeof value === "number" && value > 0) mod[key] = value;
   }
@@ -141,13 +153,18 @@ function cleanModification(args: Record<string, unknown>): Modification {
 }
 
 export function validatePick(pick: Pick): Pick {
-  for (const key of ["idea", "only", "jobPattern", "artifactName", "driverDir", "prompt"] as const) {
+  for (const key of ["idea", "prompt"] as const) {
     if (typeof pick[key] !== "string" || pick[key] === "") throw new Error(`"${key}" is missing`);
   }
   if (pick.kind !== "job" && pick.kind !== "pipeline") throw new Error(`"kind" must be job or pipeline`);
+  if ((pick.modification?.split ?? 1) >= 3) throw new Error("do not split into three or more parts while the limit is 20 machines");
+  if (pick.kind === "job") {
+    if (typeof pick.db !== "string" || !isDatabaseName(pick.db)) throw new Error(`"db" must be a database name such as oracle`);
+    // Plain code decides which jobs the change touches.
+    return { ...pick, expectation: pick.expectation ?? "", modification: { ...pick.modification, match: ` / ${pick.db}( \\(\\d+\\))?$` } };
+  }
   if (typeof pick.modification?.match !== "string") throw new Error(`"modification.match" is missing`);
-  if ((pick.modification.split ?? 1) >= 3) throw new Error("do not split into three or more parts while the limit is 20 machines");
-  return { ...pick, expectation: pick.expectation ?? "" };
+  return { ...pick, db: "all", expectation: pick.expectation ?? "" };
 }
 
 export interface BugReport {
@@ -172,11 +189,11 @@ export class InspectorAgent {
     this.model = model;
   }
 
-  async describeBug(input: { diff: string; driverDir: string; only: string }): Promise<BugReport> {
+  async describeBug(input: { diff: string; driverDir: string; only: string; avoid?: string[] }): Promise<BugReport> {
     const call = await callAgent(
       this.model,
       { name: "Inspector", instructions: INSPECTOR_INSTRUCTIONS },
-      `Job: ${input.only}\nDriver folder: ${input.driverDir}\n\nDiff:\n${input.diff}`,
+      `Job: ${input.only}\nDriver folder: ${input.driverDir}\n${(input.avoid ?? []).map((line) => `Not this: ${line}\n`).join("")}\nDiff:\n${input.diff}`,
     );
     this.costUsd += call.costUsd;
     const bug = extractJson<BugReport>(call.content);
@@ -185,4 +202,3 @@ export class InspectorAgent {
   }
 }
 
-export { applyModification, simulateStage };

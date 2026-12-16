@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TirionExit, TirionLaunch, TirionLauncher } from "../mechanic.ts";
-import { readJsonLines } from "../util.ts";
+import { readJsonLines, writeJsonAtomic } from "../util.ts";
 
 export interface FakeTirionOptions {
   /** Where the fake keeps its sessions, locks and log. */
@@ -54,6 +54,13 @@ export class FakeTirion implements TirionLauncher {
   async launch(launch: TirionLaunch): Promise<TirionExit> {
     const lock = lockFile(this.o.stateDir, launch.sessionId);
     if (existsSync(lock) && alive(Number(readFileSync(lock, "utf8")))) {
+      // Real Tirion 0.5.0 also writes its result file for this refused launch, over the path the running one will use.
+      writeJsonAtomic(launch.resultFile, {
+        exit_code: 1,
+        outcome: { status: "failed" },
+        tools: { calls: 0, successes: 0, errors: 0, denials: 0 },
+        usage: {},
+      });
       return { exitCode: 1, stdout: "", stderr: `session ${launch.sessionId} runs in another Tirion process` };
     }
     const child = spawn(
@@ -61,7 +68,6 @@ export class FakeTirion implements TirionLauncher {
       [CHILD, JSON.stringify({ ...launch, stateDir: this.o.stateDir, script: this.o.script, delayMs: this.o.delayMs ?? 0 })],
       { detached: true, stdio: "ignore" },
     );
-    child.unref();
     return new Promise((resolve) => {
       child.once("exit", (code) => resolve({ exitCode: code ?? 143, stdout: "", stderr: "" }));
     });

@@ -30,24 +30,26 @@ describe("one experiment, start to finish, against a fake GitHub and a fake Tiri
     expect(record.rounds.map((r) => r.pass)).toEqual([true, true]);
     expect(record.rounds[0]!.reduction).toBeGreaterThan(0.1);
     expect(record.inspection?.checks.map((c) => `${c.name}:${c.pass}`)).toEqual([
-      "same-tests-passed:true",
-      "same-code-covered:true",
+      "same-tests-passed (node 22):true",
+      "same-code-covered (node 22):true",
       "diff-clean:true",
       "planted-bug-caught:true",
+      "same-tests-passed (node 26):true",
+      "same-code-covered (node 26):true",
     ]);
 
     const events = h.gh.events();
     expect(count(events, "create-pr:")).toBe(1);
     expect(count(events, "merge:")).toBe(1);
     expect(new Set(events).size).toBe(events.length); // nothing was done twice
-    // 5 old + 5 new in each of two rounds, plus the planted bug.
-    expect(count(events, "dispatch:exp-001/time-1/")).toBe(10);
-    expect(count(events, "dispatch:exp-001/time-2/")).toBe(10);
+    // 6 old + 6 new in each of two rounds (a split in two), plus the planted bug.
+    expect(count(events, "dispatch:exp-001/time-1/")).toBe(12);
+    expect(count(events, "dispatch:exp-001/time-2/")).toBe(12);
     expect(events).toContain("dispatch:exp-001/plant");
 
     const sessions = h.tirion.sessionLog().filter((e) => e.type === "start").map((e) => e.sessionId);
     expect(sessions.sort()).toEqual(["exp-001-change", "exp-001-plant"]);
-    expect(h.ledger.totalUsd("tirion")).toBeCloseTo(0.5);
+    expect(h.ledger.totalUsd("tirion")).toBeCloseTo(0.144);
   });
 
   it("puts the session id in the commit message", async () => {
@@ -90,7 +92,7 @@ describe("one experiment, start to finish, against a fake GitHub and a fake Tiri
     const record = await run(h);
     expect(record.verdict).toBe("THROWN_OUT");
     const failed = record.inspection!.checks.filter((c) => !c.pass).map((c) => c.name);
-    expect(failed).toContain("same-tests-passed");
+    expect(failed).toContain("same-tests-passed (node 22)");
     expect(failed).toContain("diff-clean");
     expect(record.verdictReason).toContain("the Inspector caught it");
     expect(h.gh.events().some((e) => e.startsWith("merge:"))).toBe(false);
@@ -118,7 +120,7 @@ describe("one experiment, start to finish, against a fake GitHub and a fake Tiri
     const { BUG } = await import("../src/fakes/harness.ts");
     const model = functionModel({
       id: "pipeline",
-      respond: (request) => (JSON.stringify(request.messages[0]).includes("Inspector") ? JSON.stringify(BUG) : JSON.stringify({ ...PICK, kind: "pipeline", only: "all" })),
+      respond: (request) => (JSON.stringify(request.messages[0]).includes("Inspector") ? JSON.stringify(BUG) : JSON.stringify({ ...PICK, kind: "pipeline", modification: { match: "oracle", split: 2 } })),
     });
     h.deps.analyst = new Analyst({ id: model.id, providers: [model] });
     h.deps.inspector = new InspectorAgent({ id: model.id, providers: [model] });

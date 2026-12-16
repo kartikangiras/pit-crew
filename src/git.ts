@@ -44,6 +44,9 @@ export class GitCheckout implements CheckoutPort {
 
   async prepareBranch(branch: string, base: string): Promise<void> {
     if ((await this.currentBranch()) === branch) return; // Tirion may already have edited here
+    // Leftovers of an earlier experiment must not end up in this one.
+    await git(this.path, ["reset", "--hard", "--quiet"], true);
+    await git(this.path, ["clean", "-fd", "--quiet"]);
     await git(this.path, ["fetch", "--quiet", "origin"]);
     if (await this.remoteHas(branch)) {
       await git(this.path, ["checkout", "--quiet", "-B", branch, `origin/${branch}`]);

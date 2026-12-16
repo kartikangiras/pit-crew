@@ -1,10 +1,14 @@
 import type { Modification } from "../types.ts";
 import { median, seededRandom } from "../util.ts";
 
+export const DEFAULT_SETUP_MS = 120_000;
+
 export interface SimJob {
   name: string;
   /** From `started_at` to `completed_at`. */
   durationMs: number;
+  /** Tests only, without start-up; for the Analyst's eyes, not used in the simulation. */
+  testMs?: number;
   /** When the job becomes ready, counted from the first job's creation. Default 0. */
   readyMs?: number;
 }
@@ -68,18 +72,26 @@ export function applyModification(jobs: readonly SimJob[], mod: Modification): S
       out.push({ ...job });
       continue;
     }
+    const ready = (job.readyMs ?? 0) + (mod.readyAfterMs ?? 0);
     const base = mod.durationMs ?? job.durationMs * (mod.scale ?? 1);
     const parts = mod.split ?? 1;
     if (parts <= 1) {
-      out.push({ ...job, durationMs: base });
+      out.push({ ...job, durationMs: base, readyMs: ready });
       continue;
     }
-    const setup = Math.min(mod.setupMs ?? 120_000, base);
+    // Every part repeats the start-up: what the job spends outside its tests, when we know it.
+    const outsideTests = job.testMs === undefined ? DEFAULT_SETUP_MS : Math.max(0, job.durationMs - job.testMs);
+    const setup = Math.min(mod.setupMs ?? outsideTests, base);
     for (let part = 1; part <= parts; part++) {
-      out.push({ ...job, name: `${job.name} (part ${part}/${parts})`, durationMs: setup + (base - setup) / parts });
+      out.push({ ...job, name: `${job.name} (part ${part}/${parts})`, durationMs: setup + (base - setup) / parts, readyMs: ready });
     }
   }
   return out;
+}
+
+/** Ideas on top of each other, in order. */
+export function applyModifications(jobs: readonly SimJob[], mods: readonly Modification[]): SimJob[] {
+  return mods.reduce<SimJob[]>((table, mod) => applyModification(table, mod), jobs.map((job) => ({ ...job })));
 }
 
 /** Replace each matching job by `parts` jobs that take `ratio` times as long as the job did: what the timing round measured. */
@@ -104,9 +116,10 @@ export interface Estimate {
 }
 
 /** The calculator the Analyst puts every idea through: the stage before and after a change. */
-export function estimateChange(jobs: readonly SimJob[], mod: Modification, options: SimOptions = {}): Estimate {
+export function estimateChange(jobs: readonly SimJob[], mod: Modification | readonly Modification[], options: SimOptions = {}): Estimate {
+  const mods = Array.isArray(mod) ? (mod as readonly Modification[]) : [mod as Modification];
   return {
     baselineMs: simulateStage(jobs, options),
-    estimateMs: simulateStage(applyModification(jobs, mod), options),
+    estimateMs: simulateStage(applyModifications(jobs, mods), options),
   };
 }

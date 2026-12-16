@@ -9,8 +9,8 @@ export interface Sample {
   runUrl: string;
 }
 
-export const MIN_PER_SIDE = 3;
-export const MAX_PER_SIDE = 9;
+export const MIN_USABLE = 3;
+export const MAX_PER_SIDE = 10;
 export const REQUIRED_REDUCTION = 0.1;
 export const MAX_WAIT_MS = 25_000;
 
@@ -39,11 +39,11 @@ export function stageDurationMs(jobs: readonly JobInfo[]): number {
 }
 
 export type RoundDecision =
-  | { status: "need_more"; reason: string }
-  | { status: "inconclusive"; reason: string }
+  | { status: "too_few"; reason: string }
   | {
       status: "decided";
-      cpu: string;
+      /** The CPU model the runs were compared on, or null when all runs were compared. */
+      cpu: string | null;
       oldMedianMs: number;
       newMedianMs: number;
       reduction: number;
@@ -51,35 +51,37 @@ export type RoundDecision =
     };
 
 /**
- * Compare old against new on one CPU model only, with at least three runs on each side.
- * With no such CPU, ask for one more run on each side, up to nine.
+ * How many runs per side one round starts, all together: MAX_JOBS divided by the jobs that one old run and
+ * one new run need, rounded down, at most 10. A round never adds runs afterwards.
+ */
+export function runsPerSide(maxJobs: number, oldJobs: number, newJobs: number): number {
+  return Math.max(1, Math.min(MAX_PER_SIDE, Math.floor(maxJobs / (oldJobs + newJobs))));
+}
+
+/**
+ * Compare on the CPU model that has three or more runs on both sides, the one with the most.
+ * With no such CPU, compare all the runs. A run counts under the CPU of its slowest part.
  */
 export function judgeRound(samples: readonly Sample[]): RoundDecision {
-  const cpus = [...new Set(samples.map((s) => s.cpu))];
-  let best: { cpu: string; strength: number } | null = null;
-  for (const cpu of cpus) {
-    const old = samples.filter((s) => s.cpu === cpu && s.side === "old").length;
-    const neu = samples.filter((s) => s.cpu === cpu && s.side === "new").length;
-    if (old >= MIN_PER_SIDE && neu >= MIN_PER_SIDE) {
-      const strength = Math.min(old, neu);
-      if (best === null || strength > best.strength) best = { cpu, strength };
+  const olds = samples.filter((s) => s.side === "old");
+  const news = samples.filter((s) => s.side === "new");
+  if (olds.length < MIN_USABLE || news.length < MIN_USABLE) {
+    return { status: "too_few", reason: `only ${olds.length} old and ${news.length} new usable runs (${MIN_USABLE} needed on each side)` };
+  }
+  let best: { cpu: string; strength: number; total: number } | null = null;
+  for (const cpu of new Set(samples.map((s) => s.cpu))) {
+    const o = olds.filter((s) => s.cpu === cpu).length;
+    const n = news.filter((s) => s.cpu === cpu).length;
+    if (o >= MIN_USABLE && n >= MIN_USABLE) {
+      const strength = Math.min(o, n);
+      if (best === null || strength > best.strength || (strength === best.strength && o + n > best.total)) best = { cpu, strength, total: o + n };
     }
   }
-  if (best === null) {
-    const perSide = Math.min(
-      samples.filter((s) => s.side === "old").length,
-      samples.filter((s) => s.side === "new").length,
-    );
-    return perSide >= MAX_PER_SIDE
-      ? { status: "inconclusive", reason: `no CPU model has ${MIN_PER_SIDE} runs on each side after ${MAX_PER_SIDE} runs per side` }
-      : { status: "need_more", reason: `no CPU model has ${MIN_PER_SIDE} runs on each side yet` };
-  }
-  const pick = (side: "old" | "new") =>
-    samples.filter((s) => s.cpu === best!.cpu && s.side === side).map((s) => s.durationMs);
+  const pick = (side: "old" | "new") => samples.filter((s) => s.side === side && (best === null || s.cpu === best.cpu)).map((s) => s.durationMs);
   const oldMedianMs = median(pick("old"));
   const newMedianMs = median(pick("new"));
   const reduction = 1 - newMedianMs / oldMedianMs;
-  return { status: "decided", cpu: best.cpu, oldMedianMs, newMedianMs, reduction, fasterEnough: reduction >= REQUIRED_REDUCTION };
+  return { status: "decided", cpu: best?.cpu ?? null, oldMedianMs, newMedianMs, reduction, fasterEnough: reduction >= REQUIRED_REDUCTION };
 }
 
 export interface PipelineRun {
@@ -115,8 +117,22 @@ export function judgePipeline(
   return { keep: true, reason: "no long job waited and the median beats the baseline", medianMs, worstWaitMs };
 }
 
-/** A run that was cancelled or hit a machine problem says nothing about speed. */
+/** The step that runs the tests, whichever way TypeORM spells it. */
+export const TEST_STEP = /test:ci|mocha --bail/;
+
+/** A job that failed in its test step: the code is at fault, not the machine. */
+export function failedInTests(job: JobInfo): boolean {
+  return job.failedStep !== null && TEST_STEP.test(job.failedStep);
+}
+
+/** A run that was cancelled, hit a machine problem or failed before its tests says nothing about speed. */
 export function isNoResult(conclusion: string | null, jobs: readonly JobInfo[]): boolean {
   if (conclusion === "cancelled" || conclusion === "timed_out") return true;
-  return jobs.some((job) => job.conclusion === "cancelled" || job.startedAt === null);
+  if (jobs.some((job) => job.conclusion === "cancelled" || job.startedAt === null)) return true;
+  return jobs.some((job) => job.conclusion === "failure" && !failedInTests(job));
+}
+
+/** The run's own test jobs failed in their test step. */
+export function hasTestFailure(jobs: readonly JobInfo[]): boolean {
+  return jobs.some((job) => job.conclusion === "failure" && failedInTests(job));
 }

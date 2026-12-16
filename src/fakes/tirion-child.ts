@@ -28,14 +28,24 @@ writeJsonAtomic(sessionFile, { sessionId: args.sessionId, startedBy: process.pid
 
 await new Promise((resolve) => setTimeout(resolve, args.delayMs));
 const script = (await import(pathToFileURL(args.script).href)) as {
-  edit(prompt: string, cwd: string, sessionId: string): Promise<{ denials?: unknown[]; usdMicros?: number } | void>;
+  edit(
+    prompt: string,
+    cwd: string,
+    sessionId: string,
+  ): Promise<{ exitCode?: number; status?: string; denials?: number; usdMicros?: number | null } | void>;
 };
 const outcome = (await script.edit(args.prompt, args.cwd, args.sessionId)) ?? {};
 mkdirSync(dirname(args.resultFile), { recursive: true });
+// The result file has the shape of Tirion 0.5.0's `--format result-json`: `denials` is a number.
+const exitCode = outcome.exitCode ?? 0;
+const status = outcome.status ?? (exitCode === 0 ? "completed" : exitCode === 143 ? "cancelled" : "failed");
+const usage = exitCode === 0 ? { turn: { estimated_usd_micros: outcome.usdMicros === undefined ? 72_000 : outcome.usdMicros } } : exitCode === 143 ? { turn: { estimated_usd_micros: null } } : {};
 writeJsonAtomic(args.resultFile, {
-  session_id: args.sessionId,
-  tools: { denials: outcome.denials ?? [] },
-  usage: { turn: { estimated_usd_micros: outcome.usdMicros ?? 250_000 } },
+  exit_code: exitCode,
+  outcome: { status },
+  tools: { calls: 2, successes: 2, errors: 0, denials: outcome.denials ?? 0 },
+  usage,
 });
 log("finish");
 rmSync(lock, { force: true });
+process.exit(exitCode);

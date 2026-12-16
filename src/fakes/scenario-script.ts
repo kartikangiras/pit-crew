@@ -23,11 +23,11 @@ function put(cwd: string, path: string, text: string): void {
   writeFileSync(file, text);
 }
 
-export async function edit(prompt: string, cwd: string): Promise<{ denials?: unknown[]; usdMicros?: number }> {
+export async function edit(prompt: string, cwd: string): Promise<{ exitCode?: number; denials?: number }> {
   const f = flags();
-  if (f.deny) return { denials: [{ command: "curl example.com" }] };
+  if (f.deny) return { denials: 1 };
   if (prompt.startsWith("Plant this bug")) {
-    put(cwd, "bug.marker", "planted\n");
+    put(cwd, prompt.includes("NOCOMPILE") ? "bug-nocompile.marker" : "bug.marker", "planted\n");
     return {};
   }
   if (prompt.includes("pit-crew-gate check failed")) {
