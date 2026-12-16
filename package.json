@@ -1,0 +1,32 @@
+{
+  "name": "pit-crew",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "packageManager": "pnpm@10.0.0",
+  "scripts": {
+    "typecheck": "tsc -p .",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "coverage": "vitest run --coverage",
+    "kill-test": "vitest run test/kill.test.ts"
+  },
+  "dependencies": {
+    "@future-agi/omega-core": "1.4.1",
+    "@future-agi/omega-memory": "1.4.1",
+    "@future-agi/omega-sdk": "1.4.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@vitest/coverage-v8": "^5.1.2",
+    "eslint": "^10.17.0",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.76.0",
+    "vitest": "^5.1.2"
+  }
+}
