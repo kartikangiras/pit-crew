@@ -286,6 +286,30 @@ describe("Timekeeper", () => {
   });
 });
 
+describe("Timekeeper: a run that is slow to show up", () => {
+  it("dispatches once more, not once per poll, while the run is still not in the list", async () => {
+    const dispatched: string[] = [];
+    let calls = 0;
+    let clock = 0;
+    const gh = {
+      findRunByLabel: async (label: string) => (++calls < 8 ? null : { id: 5, label, ref: "m", url: "u", status: "completed", conclusion: "success" }),
+      dispatch: async ({ label }: { label: string }) => void dispatched.push(label),
+      listJobs: async () => [],
+    } as unknown as GitHubPort;
+    const store = new Map([["dispatch:l", "0"]]);
+    const tk = new Timekeeper(gh, {
+      maxJobs: 4,
+      intents: { get: (k) => store.get(k), set: (k, v) => void store.set(k, v) },
+      pollMs: 0,
+      visibleWithinMs: 100,
+      sleep: async () => void (clock += 10),
+      now: () => clock + 1000,
+    });
+    await tk.runMany([{ ref: "m", only: "x", label: "l", jobs: 1 }]);
+    expect(dispatched).toEqual(["l"]);
+  });
+});
+
 describe("agents", () => {
   const answer = JSON.stringify(PICK);
   it("lets the Analyst use the calculator, then recomputes the estimate itself", async () => {

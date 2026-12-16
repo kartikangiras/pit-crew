@@ -13,7 +13,7 @@
     "lint": "eslint .",
     "test": "vitest run",
     "coverage": "vitest run --coverage",
-    "kill-test": "vitest run test/kill.test.ts"
+    "kill-test": "vitest run --config vitest.kill.config.ts"
   },
   "dependencies": {
     "@future-agi/omega-core": "1.4.1",

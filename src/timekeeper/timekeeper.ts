@@ -135,13 +135,14 @@ export class Timekeeper {
       this.opt.intents.set(key, String(this.opt.now()));
       await this.gh.dispatch({ ref: request.ref, only: request.only, label: request.label });
     }
-    const since = Number(this.opt.intents.get(key));
+    let since = Number(this.opt.intents.get(key));
     for (;;) {
       const found = await this.gh.findRunByLabel(request.label);
       if (found !== null) return found;
       if (this.opt.now() - since > this.opt.visibleWithinMs) {
-        // Dispatched, but never showed up: dispatch once more, and say so in the marker.
-        this.opt.intents.set(key, String(this.opt.now()));
+        // Dispatched, but never showed up: dispatch once more, and start the wait again from now.
+        since = this.opt.now();
+        this.opt.intents.set(key, String(since));
         await this.gh.dispatch({ ref: request.ref, only: request.only, label: request.label });
       }
       await this.opt.sleep(this.opt.pollMs);

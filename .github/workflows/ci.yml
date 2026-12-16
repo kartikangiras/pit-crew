@@ -23,6 +23,7 @@ jobs:
       - run: pnpm run lint
       - run: pnpm run typecheck
       - run: pnpm run coverage # fails under 80% coverage
+      - run: pnpm run kill-test # kills the crew at every step and restarts it; takes a few minutes
       # sonar.qualitygate.wait=true (sonar-project.properties) makes the scan wait for the quality gate.
       - uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
         env:

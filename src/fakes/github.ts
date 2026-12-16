@@ -36,14 +36,14 @@ export interface FakeGitHubOptions {
   plan(context: RunContext): Promise<FakeRunPlan> | FakeRunPlan;
   /** The gate for a pull request head; `pending` is returned once first. */
   gate?(context: { head: string; readFile(path: string): Promise<string | null> }): Promise<GateResult> | GateResult;
-  /** How many `findRunByLabel` calls pass before a dispatched run shows up. */
-  visibleAfterCalls?: number;
+  /** How long after a dispatch the run shows up in the list, as on GitHub. */
+  visibleAfterMs?: number;
 }
 
 interface FakeRun extends RunInfo {
   plan: FakeRunPlan;
   polls: number;
-  seen: number;
+  dispatchedAtMs: number;
   startedAtMs: number;
 }
 
@@ -94,9 +94,7 @@ export class FakeGitHub implements GitHubPort {
     const world = this.world();
     const run = world.runs.find((r) => r.label === label);
     if (!run) return null;
-    run.seen += 1;
-    this.save(world);
-    if (run.seen <= (this.o.visibleAfterCalls ?? 0)) return null;
+    if (Date.now() - run.dispatchedAtMs < (this.o.visibleAfterMs ?? 0)) return null;
     return this.info(run);
   }
 
@@ -113,7 +111,7 @@ export class FakeGitHub implements GitHubPort {
       conclusion: null,
       plan,
       polls: 0,
-      seen: 0,
+      dispatchedAtMs: Date.now(),
       startedAtMs: T0 + id * 1000,
     });
     world.events.push(`dispatch:${request.label}`);

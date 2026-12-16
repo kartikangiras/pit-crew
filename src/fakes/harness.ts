@@ -6,10 +6,11 @@ import { functionModel } from "@future-agi/omega-core/testing";
 import { Analyst, InspectorAgent, type AgentModel } from "../agents.ts";
 import { Experiment, type ExperimentConfig, type ExperimentDeps } from "../experiment.ts";
 import { git, GitCheckout } from "../git.ts";
-import { Mechanic } from "../mechanic.ts";
+import { Mechanic, type TirionLauncher } from "../mechanic.ts";
 import { CostLedger, EventLog, ExperimentStore, RunDir } from "../store.ts";
 import type { SimJob } from "../timekeeper/calculator.ts";
 import { Timekeeper } from "../timekeeper/timekeeper.ts";
+import type { CheckoutPort, GitHubPort } from "../types.ts";
 import { FakeGitHub, type FakeJobPlan, type FakeRunPlan, type RunContext } from "./github.ts";
 import { FakeTirion } from "./tirion.ts";
 
@@ -125,10 +126,18 @@ export interface HarnessOptions {
   root?: string;
   flags?: Record<string, unknown>;
   tirionDelayMs?: number;
-  visibleAfterCalls?: number;
+  visibleAfterMs?: number;
   plan?: (context: RunContext) => Promise<FakeRunPlan>;
   model?: AgentModel;
   budgetUsd?: number;
+  /** Wrap the ports the experiment talks to, for example to kill the process at a chosen moment. */
+  instrument?: (ports: Ports) => Partial<Ports>;
+}
+
+export interface Ports {
+  gh: GitHubPort;
+  checkout: CheckoutPort;
+  launcher: TirionLauncher;
 }
 
 /** Same persisted worlds, whichever process builds this: a restarted process sees what the killed one left. */
@@ -147,21 +156,24 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     remote,
     statePath: join(root, "github.json"),
     plan: options.plan ?? defaultPlan(),
-    visibleAfterCalls: options.visibleAfterCalls ?? 1,
+    visibleAfterMs: options.visibleAfterMs ?? 30,
     gate: async ({ readFile }) =>
       (await readFile("lint-issue.txt")) === null
         ? { state: "success", findings: [] }
         : { state: "failure", findings: ["S1234: remove this (lint-issue.txt)"] },
   });
   const tirion = new FakeTirion({ stateDir: join(root, "tirion-state"), script: SCENARIO_SCRIPT, delayMs: options.tirionDelayMs ?? 0 });
-  const mechanic = new Mechanic(tirion, { resultsDir: runDir.tirionDir(), pollMs: 20, sleep: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 20))) });
+  const checkout = new GitCheckout(checkoutDir);
+  const wrapped = options.instrument?.({ gh, checkout, launcher: tirion }) ?? {};
+  const mechanic = new Mechanic(wrapped.launcher ?? tirion, { resultsDir: runDir.tirionDir(), pollMs: 20, sleep: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 20))) });
   const model = options.model ?? scriptedAgents();
   const noSleep = async () => {};
-  const timekeeper = new Timekeeper(gh, {
+  const timekeeper = new Timekeeper(wrapped.gh ?? gh, {
     maxJobs: 20,
     intents: store.runIntents(),
     pollMs: 0,
-    sleep: noSleep,
+    visibleWithinMs: 4000, // a restart waits this long for a run that may be on its way, then dispatches again
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, 2))),
   });
   const config: ExperimentConfig = {
     baseRef: "master",
@@ -180,8 +192,8 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     maxJobs: 20,
   };
   const deps: ExperimentDeps = {
-    gh,
-    checkout: new GitCheckout(checkoutDir),
+    gh: wrapped.gh ?? gh,
+    checkout: wrapped.checkout ?? checkout,
     mechanic,
     timekeeper,
     analyst: new Analyst(model),

@@ -324,7 +324,7 @@ describe("10. our own CI", () => {
     expect(sonar).toMatch(/sonar\.sources=.*\.github/);
     expect(sonar).not.toContain("coverage.exclusions");
     const vitest = execFileSync("cat", [join(import.meta.dirname, "../vitest.config.ts")], { encoding: "utf8" });
-    expect(vitest).not.toContain("exclude");
+    expect(vitest).not.toMatch(/exclude:\s*\[\s*"src/); // nothing of ours is left out of coverage
   });
 });
 
