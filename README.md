@@ -33,11 +33,11 @@ Node.js 22.18 or later. Models for Omega's agents come from `OMEGA_MODEL`. Tests
 ## How this was built
 
 - Claude was used for planning; Tirion wrote the code.
-- Stages 1 to 3 (the experiment workflow against fakes, the kill test, the calculator and Inspector on real
-  data) were written locally on 16 December 2026, before the start, with the organisers' permission.
+- Stages 1 and 2 (the experiment workflow against fakes, the kill test) were written locally on
+  16 December 2026, before the start, with the organisers' permission.
   Link to the organisers' message: _TODO: add link_.
-- Stages 4 and 5 (real GitHub client, real Tirion worker, the loop, spending limit, end-of-night comparison
-  and report) come after the start.
+- Stages 3 to 5 (the calculator and Inspector on real data, the real GitHub client and Tirion worker, the
+  overnight loop and the morning report) come after the start.
 
 ## Licence
 
