@@ -74,6 +74,31 @@ describe("1. finding jobs and artifacts by database and Node version", () => {
     expect(record.verdictReason).toMatch(/evidence/);
     expect(timing(h, 1).length).toBeLessThanOrEqual(12);
   });
+  it("reports a successful run with no job matching the target instead of throwing a TypeError", async () => {
+    const base = defaultPlan();
+    const plan = async (ctx: RunContext): Promise<FakeRunPlan> => {
+      const p = await base(ctx);
+      if (ctx.ref !== "master") for (const job of p.jobs) job.name = `unrelated-job (${job.name})`;
+      return p;
+    };
+    const h = await build({ plan });
+    const record = await run(h);
+    expect(record.verdict).toBe("YOUR_CALL");
+    expect(record.verdictReason).toMatch(/no job matching/);
+    expect(timing(h, 1).length).toBeLessThanOrEqual(12);
+  });
+  it("times the slowest part when a later part is slower than the first", async () => {
+    const base = defaultPlan();
+    const plan = async (ctx: RunContext): Promise<FakeRunPlan> => {
+      const p = await base(ctx);
+      for (const job of p.jobs) if (job.name.endsWith("oracle (2)")) job.durationMs += 60_000;
+      return p;
+    };
+    const h = await build({ plan });
+    const record = await run(h);
+    expect(record.verdict).toBe("KEPT");
+    expect(timing(h, 1)).toHaveLength(12);
+  });
 });
 
 describe("2. Tirion's result file", () => {
