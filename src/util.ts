@@ -1,5 +1,41 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+
+/** Resolve `path` and return it only if it lies inside `root` (or is `root`); throw otherwise. `..` cannot escape. */
+export function resolveInside(root: string, path: string): string {
+  const base = resolve(root);
+  const full = resolve(path);
+  const rel = relative(base, full);
+  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw new Error(`path ${JSON.stringify(path)} is outside ${base}`);
+  return full;
+}
+
+/** Tirion's own session id rule: ASCII letters, digits, `.`, `_`, `-`; starts with a letter or digit; at most 128 characters. */
+const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+export function assertSessionId(sessionId: string): string {
+  if (typeof sessionId !== "string" || !SESSION_ID.test(sessionId)) throw new Error(`invalid session id ${JSON.stringify(sessionId)}`);
+  return sessionId;
+}
+
+export interface ChildPaths {
+  sessionFile: string;
+  lock: string;
+  logFile: string;
+  resultFile: string;
+}
+
+/** Every path the fake Tirion child writes, checked to be inside `root`. Throws on any other. */
+export function childPaths(args: { sessionId: string; stateDir: string; resultFile: string }, root: string): ChildPaths {
+  const id = assertSessionId(args.sessionId);
+  const stateDir = resolveInside(root, args.stateDir);
+  return {
+    sessionFile: resolveInside(root, join(stateDir, "sessions", `${id}.json`)),
+    lock: resolveInside(root, join(stateDir, "locks", `${id}.pid`)),
+    logFile: resolveInside(root, join(stateDir, "sessions.jsonl")),
+    resultFile: resolveInside(root, args.resultFile),
+  };
+}
 
 /** Write JSON to a temporary name, then rename it, so a kill never leaves half a file. */
 export function writeJsonAtomic(path: string, value: unknown): void {
