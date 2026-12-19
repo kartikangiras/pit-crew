@@ -309,8 +309,11 @@ export class Experiment {
       }
       if (result.run.conclusion !== "success") continue;
       const parts = result.jobs.filter((job) => jobRegex.test(job.name));
+      const [first, ...others] = parts;
+      // A successful run without the job we time is missing evidence, reported like a missing artifact, never skipped.
+      if (!first) throw new MissingEvidenceError(`run ${result.run.url} succeeded but has no job matching ${target.jobRegex}`);
       const evidence = await this.d.timekeeper.evidence(result.run, target.evidenceRegex, parts.length);
-      const slowest = parts.reduce((a, b) => (jobDurationMs(b) > jobDurationMs(a) ? b : a));
+      const slowest = others.reduce((a, b) => (jobDurationMs(b) > jobDurationMs(a) ? b : a), first);
       const forSlowest = evidence.find((e) => e.part === partOfJob(slowest.name));
       if (!forSlowest) throw new MissingEvidenceError(`run ${result.run.url} has no evidence for ${slowest.name}`);
       samples.push({ side, cpu: forSlowest.evidence.cpu, durationMs: jobDurationMs(slowest), runUrl: result.run.url });
