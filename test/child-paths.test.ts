@@ -1,10 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
-import { assertSessionId, childPaths, resolveInside } from "../src/util.ts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { runFakeTirionChild } from "../src/fakes/tirion-child-run.ts";
+import { assertSessionId, childPaths, readJson, readJsonLines, resolveInside } from "../src/util.ts";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -57,6 +58,55 @@ describe("childPaths", () => {
     expect(() => childPaths({ ...ok, resultFile: join(root, "..", "r.json") }, root)).toThrow(/outside/);
     expect(() => childPaths({ ...ok, stateDir: join(root, "..", "state") }, root)).toThrow(/outside/);
     expect(() => childPaths({ ...ok, sessionId: "../x" }, root)).toThrow(/invalid session id/);
+  });
+});
+
+describe("runFakeTirionChild, in-process", () => {
+  const script = fileURLToPath(new URL("../src/fakes/scenario-script.ts", import.meta.url));
+  const argsIn = (dir: string, extra: object = {}) => ({
+    sessionId: "sess-1",
+    prompt: "Split the oracle job",
+    cwd: join(dir, "checkout"),
+    resultFile: join(dir, "results", "sess-1.result.json"),
+    stateDir: join(dir, "state"),
+    script,
+    delayMs: 0,
+    ...extra,
+  });
+  const events = (dir: string) => readJsonLines<{ type: string; sessionId: string }>(join(dir, "state", "sessions.jsonl"));
+
+  it("runs a session: session file, start and finish logged, lock removed, result in Tirion's shape", async () => {
+    const dir = tmp();
+    expect(await runFakeTirionChild(argsIn(dir), dir)).toBe(0);
+    expect(readJson(join(dir, "state", "sessions", "sess-1.json"))).toMatchObject({ sessionId: "sess-1", startedBy: process.pid });
+    expect(events(dir).map((e) => [e.type, e.sessionId])).toEqual([["start", "sess-1"], ["finish", "sess-1"]]);
+    expect(existsSync(join(dir, "state", "locks", "sess-1.pid"))).toBe(false);
+    expect(readJson(join(dir, "results", "sess-1.result.json"))).toEqual({
+      exit_code: 0,
+      outcome: { status: "completed" },
+      tools: { calls: 2, successes: 2, errors: 0, denials: 0 },
+      usage: { turn: { estimated_usd_micros: 72_000 } },
+    });
+    expect(readFileSync(join(dir, "checkout", "split.marker"), "utf8")).toMatch(/split/);
+  });
+  it("logs resume when the same id runs again", async () => {
+    const dir = tmp();
+    await runFakeTirionChild(argsIn(dir), dir);
+    await runFakeTirionChild(argsIn(dir), dir);
+    expect(events(dir).map((e) => e.type)).toEqual(["start", "finish", "resume", "finish"]);
+  });
+  it("refuses a result file outside the root with code 1, a message on stderr and nothing written", async () => {
+    const dir = tmp();
+    const other = tmp();
+    const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(await runFakeTirionChild(argsIn(dir, { resultFile: join(other, "r.json") }), dir)).toBe(1);
+      expect(write).toHaveBeenCalledWith(expect.stringMatching(/tirion-child: refused: path .* is outside/));
+    } finally {
+      write.mockRestore();
+    }
+    expect(existsSync(join(dir, "state"))).toBe(false);
+    expect(existsSync(join(other, "r.json"))).toBe(false);
   });
 });
 
