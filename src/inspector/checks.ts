@@ -113,9 +113,8 @@ export function compareCoverage(
   const merge = (run: readonly string[]) => mergeCoverage(run.map(parseLcov));
   const oldCoverage = oldRuns.map(merge);
   const newCoverage = newRuns.map(merge);
-  const required = [...coveredLines(oldCoverage[0]!, inDriver)].filter((line) =>
-    oldCoverage.every((coverage) => coveredLines(coverage, inDriver).has(line)),
-  );
+  const oldDriverLines = oldCoverage.map((coverage) => coveredLines(coverage, inDriver)); // once per run, not once per line
+  const required = [...oldDriverLines[0]!].filter((line) => oldDriverLines.every((lines) => lines.has(line)));
   const oldTotals = oldCoverage.map((coverage) => coveredLines(coverage).size).sort((a, b) => a - b);
   const oldMedianTotal = oldTotals[Math.floor(oldTotals.length / 2)]!;
   const problems: string[] = [];
