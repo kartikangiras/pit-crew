@@ -1,6 +1,6 @@
 import type { Evidence, GitHubPort, JobInfo, RunInfo } from "../types.ts";
 import { sleep } from "../util.ts";
-import { partOfArtifact } from "../targets.ts";
+import { partOfArtifact, versionOfArtifact } from "../targets.ts";
 import { hasTestFailure, isNoResult } from "./rules.ts";
 
 /** Remembers that a side effect may have started, across restarts. */
@@ -30,6 +30,8 @@ export class MissingEvidenceError extends Error {
 
 export interface PartEvidence {
   part: number;
+  /** `14.22` for `evidence-postgres-14.22-…`; "" when the job has no version. */
+  version: string;
   evidence: Evidence;
 }
 
@@ -79,7 +81,7 @@ export class Timekeeper {
   /** The evidence files of a run, one per part. Part 0 is a job that is not split. */
   async evidence(run: RunInfo, pattern: string, expectedParts?: number): Promise<PartEvidence[]> {
     const files = await this.artifactTexts(run, pattern, expectedParts);
-    return files.map((file) => ({ part: partOfArtifact(file.name), evidence: JSON.parse(file.text) as Evidence }));
+    return files.map((file) => ({ part: partOfArtifact(file.name), version: versionOfArtifact(file.name), evidence: JSON.parse(file.text) as Evidence }));
   }
 
   /** The `lcov.info` files of a run, one per part. */

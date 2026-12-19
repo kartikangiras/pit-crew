@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AnalystContext, BugReport, Pitch } from "./agents.ts";
 import { checkDiff, checkPlantedBug, compareCoverage, compareTests } from "./inspector/checks.ts";
-import { WHOLE_PIPELINE, partOfJob, targetFor, type Target } from "./targets.ts";
+import { WHOLE_PIPELINE, partOfJob, targetFor, versionOfJob, type Target } from "./targets.ts";
 import type { Mechanic, MechanicOutcome } from "./mechanic.ts";
 import type { CostLedger, EventLog, ExperimentStore, RunDir } from "./store.ts";
 import { applyMeasured, simulateStage, type SimJob } from "./timekeeper/calculator.ts";
@@ -314,7 +314,7 @@ export class Experiment {
       if (!first) throw new MissingEvidenceError(`run ${result.run.url} succeeded but has no job matching ${target.jobRegex}`);
       const evidence = await this.d.timekeeper.evidence(result.run, target.evidenceRegex, parts.length);
       const slowest = others.reduce((a, b) => (jobDurationMs(b) > jobDurationMs(a) ? b : a), first);
-      const forSlowest = evidence.find((e) => e.part === partOfJob(slowest.name));
+      const forSlowest = evidence.find((e) => e.part === partOfJob(slowest.name) && e.version === versionOfJob(slowest.name));
       if (!forSlowest) throw new MissingEvidenceError(`run ${result.run.url} has no evidence for ${slowest.name}`);
       samples.push({ side, cpu: forSlowest.evidence.cpu, durationMs: jobDurationMs(slowest), runUrl: result.run.url });
       used[side].push(result);
