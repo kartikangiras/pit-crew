@@ -1,0 +1,13 @@
+diff --git a/packages/typeorm/ormconfig.sample.json b/packages/typeorm/ormconfig.sample.json
+index d67d5ff6..1552feef 100644
+--- a/packages/typeorm/ormconfig.sample.json
++++ b/packages/typeorm/ormconfig.sample.json
+@@ -121,7 +121,7 @@
+     "logging": false
+   },
+   {
+-    "skip": false,
++    "skip": true,
+     "type": "sqljs",
+     "logging": false
+   }
