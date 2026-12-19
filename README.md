@@ -30,17 +30,6 @@ pnpm run coverage      # at least 80% is required
 Node.js 22.18 or later. Models for Omega's agents come from `OMEGA_MODEL`. Tests use `scriptedModel` and
 `functionModel` from `@future-agi/omega-core/testing`.
 
-## How this was built
-
-- Claude was used for planning; Tirion wrote the code.
-- Stages 1 and 2 (the experiment workflow against fakes, the kill test) were written locally on
-  16 December 2026, before the start, with the organisers' permission.
-  Link to the organisers' message: _TODO: add link_.
-- Stage 3 (the calculator and Inspector on real data) was built on Saturday 19 December 2026, after the start.
-  Its checks are below.
-- Stages 4 and 5 (the real GitHub client and Tirion worker, the overnight loop and the morning report) come
-  after the start.
-
 ## Are the calculator and the Inspector right?
 
 Both were checked against real CI results before they decide anything. The tests run offline on small fixtures
