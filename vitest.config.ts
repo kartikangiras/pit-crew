@@ -7,6 +7,7 @@ export default defineConfig({
     testTimeout: 30_000,
     coverage: {
       provider: "v8",
+      reporter: ["text", "html", "clover", "json", "lcov"], // vitest's defaults plus lcov, which sonar-project.properties reads
       include: ["src/**/*.ts"],
       thresholds: { lines: 80, statements: 80, functions: 80, branches: 70 },
     },
