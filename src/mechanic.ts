@@ -83,7 +83,9 @@ export class Mechanic {
       const exit = await this.launcher.launch({ ...task, resultFile });
       if (exit.exitCode === 0) {
         const result = this.readResult(task.sessionId, resultFile);
-        return result ?? this.failed(task.sessionId, "Tirion exited 0 but its result file does not say completed");
+        if (result !== null) return result;
+        const said = exit.stderr.trim().slice(-300); // the launcher has already redacted it
+        return this.failed(task.sessionId, `Tirion exited 0 but its result file ${resultFile} does not say completed${said ? `; stderr ended: ${said}` : ""}`);
       }
       if (exit.exitCode === 1 && ANOTHER_PROCESS.test(`${exit.stderr}\n${exit.stdout}`)) {
         // Tirion is still running from before we were killed. Wait and look again.

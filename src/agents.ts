@@ -1,4 +1,4 @@
-import { runAgent, tool, type ModelProvider } from "@future-agi/omega-core";
+import { createProviderFromModel, runAgent, tool, type ModelProvider } from "@future-agi/omega-core";
 import { isDatabaseName } from "./targets.ts";
 import { estimateChange, type SimJob } from "./timekeeper/calculator.ts";
 import { formatDuration } from "./util.ts";
@@ -11,10 +11,14 @@ export interface AgentModel {
   providers?: ModelProvider[];
 }
 
+/**
+ * The model named by OMEGA_MODEL, with a provider built from `env` itself: its key and ANTHROPIC_BASE_URL are read from
+ * the object we pass, never from process.env, so settings loaded from a file reach Omega without being put there.
+ */
 export function modelFromEnv(env: NodeJS.ProcessEnv = process.env): AgentModel {
-  const id = env.OMEGA_MODEL;
+  const id = env.OMEGA_MODEL?.trim();
   if (!id) throw new Error("OMEGA_MODEL is not set; name the model as vendor:model");
-  return { id };
+  return { id, providers: [createProviderFromModel(id, { env })] };
 }
 
 export interface AgentCall {

@@ -181,8 +181,16 @@ export class Experiment {
     const { pr, branch } = record.change!;
     const deadline = Date.now() + this.d.config.gateTimeoutMs;
     const findings: string[] = [];
+    let warned = false; // the notice goes to the log once per pull request
+    const warn = (notice?: string) => {
+      if (notice && !warned) {
+        warned = true;
+        this.d.log.event(id, "gate-warning", notice, pr.url);
+      }
+    };
     for (let attempt = 1; ; attempt++) {
       let gate = await this.d.gh.getGate(pr.number);
+      warn(gate.notice);
       while (gate.state === "pending") {
         if (Date.now() > deadline) {
           this.conclude(id, "YOUR_CALL", "pit-crew-gate never finished");
@@ -190,6 +198,7 @@ export class Experiment {
         }
         await this.wait(this.d.config.gatePollMs);
         gate = await this.d.gh.getGate(pr.number);
+        warn(gate.notice);
       }
       if (gate.state === "success") {
         this.d.store.update(id, (r) => {

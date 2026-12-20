@@ -124,6 +124,8 @@ export interface Harness {
 
 export interface HarnessOptions {
   root?: string;
+  /** The night's folder under `runs/`. Default 2026-12-16. */
+  runDate?: string;
   flags?: Record<string, unknown>;
   tirionDelayMs?: number;
   visibleAfterMs?: number;
@@ -148,7 +150,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   const checkoutDir = join(root, "checkout");
   if (!(await exists(remote))) await seed(root, remote, checkoutDir);
 
-  const runDir = new RunDir(join(root, "runs", "2026-12-16"));
+  const runDir = new RunDir(join(root, "runs", options.runDate ?? "2026-12-16"));
   const store = new ExperimentStore(runDir);
   const ledger = new CostLedger(runDir, options.budgetUsd ?? 15);
   const log = new EventLog(runDir);

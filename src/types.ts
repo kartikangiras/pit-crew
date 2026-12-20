@@ -31,6 +31,8 @@ export interface GateResult {
   state: "pending" | "success" | "failure";
   /** SonarQube's findings, when the gate failed. */
   findings: string[];
+  /** A warning for the log, such as a gate that seems never to have started. Never changes the state. */
+  notice?: string;
 }
 
 /** Everything Pit Crew asks of GitHub. The real client may only write to the fork. */

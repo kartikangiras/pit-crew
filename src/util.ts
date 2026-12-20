@@ -37,6 +37,23 @@ export function childPaths(args: { sessionId: string; stateDir: string; resultFi
   };
 }
 
+/** Orders strings by their characters' code units, so `2026-12-20` and `exp-20261220-180430` sort as they always did. */
+export const byCode = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+/** The values that must never be printed: the GitHub token and every key, token, secret or password in the environment. */
+export function secretsOf(env: NodeJS.ProcessEnv): string[] {
+  return Object.entries(env)
+    .filter(([name, value]) => value && (name === "GITHUB_TOKEN" || name === "GH_TOKEN" || /(_API_KEY|_AUTH_TOKEN|_SECRET|_PASSWORD)$/.test(name)))
+    .map(([, value]) => value as string);
+}
+
+/** Replace every secret in `text` by `[redacted]`, so an error message or a log line never carries one. */
+export function redactSecrets(text: string, secrets: readonly (string | undefined)[]): string {
+  let out = text;
+  for (const secret of secrets) if (secret) out = out.split(secret).join("[redacted]");
+  return out;
+}
+
 /** Write JSON to a temporary name, then rename it, so a kill never leaves half a file. */
 export function writeJsonAtomic(path: string, value: unknown): void {
   mkdirSync(dirname(path), { recursive: true });
