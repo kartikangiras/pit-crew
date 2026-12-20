@@ -26,7 +26,7 @@ function put(cwd: string, path: string, text: string): void {
 export async function edit(prompt: string, cwd: string): Promise<{ exitCode?: number; denials?: number }> {
   const f = flags();
   if (f.deny) return { denials: 1 };
-  if (prompt.startsWith("Plant this bug")) {
+  if (prompt.includes("Plant this bug on this throwaway branch")) {
     put(cwd, prompt.includes("NOCOMPILE") ? "bug-nocompile.marker" : "bug.marker", "planted\n");
     return {};
   }

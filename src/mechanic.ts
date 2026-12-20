@@ -50,6 +50,23 @@ export interface MechanicOptions {
   now?: () => number;
 }
 
+/**
+ * The ground rules every task gets, in front of its text. Tirion runs with fail-on-ask, so a command it is not allowed
+ * (an install, a test run) ends the session; the crew commits, pushes and tests on GitHub, so it needs none of them.
+ */
+export const GROUND_RULES = [
+  "Ground rules (they apply to the task below):",
+  "You work in a checkout of kartikangiras/typeorm with no network and no installed packages.",
+  "Make the change with your edit tools only, in the files the task needs (find them by reading and searching), and nothing else.",
+  "Do not run pnpm, npm, npx, node, git or any build, test, install or network command, and do not delete files:",
+  "the crew commits, pushes and runs CI on GitHub, which is where the change is tested.",
+  "Reading and searching files is fine.",
+  "When the edit is made, stop and say which files you changed.",
+].join("\n");
+
+/** The prompt Tirion gets: the ground rules, then the task text. */
+export const withGroundRules = (task: string): string => `${GROUND_RULES}\n\nTask:\n${task}`;
+
 export const ANOTHER_PROCESS = /runs in another Tirion process/i;
 
 /** The Mechanic: Tirion run headless, with a fixed session id so a restart never starts a second one. */
@@ -81,7 +98,7 @@ export class Mechanic {
     for (;;) {
       const done = this.readResult(task.sessionId, resultFile);
       if (done !== null) return done;
-      const exit = await this.launcher.launch({ ...task, resultFile });
+      const exit = await this.launcher.launch({ ...task, prompt: withGroundRules(task.prompt), resultFile });
       if (exit.exitCode === 0) {
         const result = this.readResult(task.sessionId, resultFile);
         if (result !== null) return result;
