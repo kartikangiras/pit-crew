@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { anthropicStream } from "./anthropic-stub.ts";
 import { loadRealData } from "../src/config.ts";
 import { GitHubRest } from "../src/github/rest.ts";
-import { createHarness } from "../src/fakes/harness.ts";
+import { createHarness, nightBuild } from "../src/fakes/harness.ts";
 import { GitCheckout } from "../src/git.ts";
 import { modelKeyNames } from "../src/check.ts";
 import { USAGE, UsageError, dateOf, findUnfinished, main, newId, parseArgs, realDeps, withEnvFile, type DepsFactory } from "../src/main.ts";
@@ -47,6 +47,12 @@ describe("arguments", () => {
     expect(parseArgs(["--once", "--idea", "Split  sap\n in two"])).toEqual({ mode: "once", idea: "Split sap in two" });
     expect(parseArgs(["--idea=Start Oracle first", "--once"])).toEqual({ mode: "once", idea: "Start Oracle first" });
   });
+  it("takes --hours or --until for the overnight loop", () => {
+    expect(parseArgs(["--hours", "8"])).toEqual({ mode: "night", hours: 8 });
+    expect(parseArgs(["--hours=1.5"])).toEqual({ mode: "night", hours: 1.5 });
+    expect(parseArgs(["--", "--until", "06:30"])).toEqual({ mode: "night", until: "06:30" });
+    expect(parseArgs(["--until= 7:05 "])).toEqual({ mode: "night", until: "7:05" });
+  });
   it("ignores the lone -- that pnpm run passes on", () => {
     expect(parseArgs(["--", "--check"])).toEqual({ mode: "check" });
     expect(parseArgs(["--once", "--", "--idea", "x"])).toEqual({ mode: "once", idea: "x" });
@@ -61,8 +67,16 @@ describe("arguments", () => {
       }
       return "accepted";
     };
-    expect(bad([])).toBe("choose --check or --once");
-    expect(bad(["--check", "--once"])).toBe("choose --check or --once, not both");
+    expect(bad([])).toBe("choose --check, --once, --hours or --until");
+    expect(bad(["--check", "--once"])).toBe("choose one of --check, --once, --hours or --until, not several");
+    expect(bad(["--once", "--hours", "2"])).toBe("choose one of --check, --once, --hours or --until, not several");
+    expect(bad(["--hours", "2", "--until", "06:00"])).toBe("choose --hours or --until, once");
+    expect(bad(["--until", "06:00", "--hours", "2"])).toBe("choose --hours or --until, once");
+    expect(bad(["--hours", "2", "--hours", "3"])).toBe("choose --hours or --until, once");
+    for (const hours of [["--hours"], ["--hours", "0"], ["--hours", "-1"], ["--hours", "abc"], ["--hours", " "], ["--hours", "49"], ["--hours="]]) expect(bad(hours), hours.join(" ")).toBe("--hours needs a number above 0 and at most 48");
+    for (const until of [["--until"], ["--until", "6"], ["--until", "25:00"], ["--until=noon"]]) expect(bad(until), until.join(" ")).toBe("--until needs a time of day such as 06:30");
+    expect(bad(["--hours", "2", "--idea", "x"])).toBe("--idea goes with --once");
+    expect(bad(["--hours", "48"])).toBe("accepted");
     expect(bad(["--once", "--forever"])).toBe("unknown argument --forever");
     expect(bad(["--once", "--idea"])).toBe("--idea needs some text");
     expect(bad(["--once", "--idea", "  "])).toBe("--idea needs some text");
@@ -223,6 +237,39 @@ describe("--once with fakes", () => {
     writeFileSync(envFile, "OMEGA_MODEL=anthropic:claude-sonnet-5-5\n");
     expect(await main(["--once"], { envFile, env: {}, io: out.io, runsRoot: join(tmp(), "runs"), now: () => night })).toBe(1);
     expect(out.text()).toBe("FAIL  GITHUB_TOKEN is not set");
+  });
+});
+
+describe("--hours and --until with fakes", () => {
+  it("runs the night, prints the morning report's place, and exits 0; the same command again after it is done is a new night", async () => {
+    const root = tmp();
+    const out = collect();
+    const options = { envFile: null, env: {}, io: out.io, runsRoot: join(root, "runs"), now: () => new Date(2026, 11, 19, 23, 0, 0), build: nightBuild(root), sleep: async () => {} };
+    expect(await main(["--hours", "8"], options), out.text()).toBe(0);
+    expect(out.text()).toContain("stop: no new experiment: the Analyst has no more ideas");
+    expect(out.text()).toContain(`morning report: ${join(root, "runs", "2026-12-19", "morning.md")}`);
+    expect(readFileSync(join(root, "runs", "2026-12-19", "morning.md"), "utf8")).toContain("Stage time: 12m27s before");
+    expect(await main(["--until", "07:00"], options)).toBe(0);
+    expect(existsSync(join(root, "runs", "2026-12-19-2", "night.json"))).toBe(true);
+  });
+  it("says what stopped it, redacted, and exits 1", async () => {
+    const out = collect();
+    const build: DepsFactory = async () => {
+      throw new Error(`token ${TOKEN} refused`);
+    };
+    const code = await main(["--hours", "1"], { envFile: null, env: { GITHUB_TOKEN: TOKEN }, io: out.io, runsRoot: join(tmp(), "runs"), now: () => new Date(2026, 11, 19, 23, 0, 0), build });
+    expect(code).toBe(1);
+    expect(out.text()).toBe("FAIL  token [redacted] refused");
+  });
+  it("stops with exit 1 and the reason when a permanent error ends the night", async () => {
+    const root = tmp();
+    const out = collect();
+    const build = nightBuild(root, { instrument: (ports) => ({ gh: Object.assign(Object.create(ports.gh) as typeof ports.gh, { createPullRequest: async () => Promise.reject(new Error(`answered 403: ${TOKEN}`)) }) }) });
+    const code = await main(["--hours", "8"], { envFile: null, env: { GITHUB_TOKEN: TOKEN }, io: out.io, runsRoot: join(root, "runs"), now: () => new Date(2026, 11, 19, 23, 0, 0), build, sleep: async () => {} });
+    expect(code).toBe(1);
+    expect(out.text()).toContain("answered 403: [redacted]");
+    expect(out.text()).not.toContain(TOKEN);
+    expect(readFileSync(join(root, "runs", "2026-12-19", "log.md"), "utf8")).not.toContain(TOKEN);
   });
 });
 
