@@ -37,6 +37,13 @@ export function childPaths(args: { sessionId: string; stateDir: string; resultFi
   };
 }
 
+/** Replace every secret in `text` by `[redacted]`, so an error message or a log line never carries one. */
+export function redactSecrets(text: string, secrets: readonly (string | undefined)[]): string {
+  let out = text;
+  for (const secret of secrets) if (secret) out = out.split(secret).join("[redacted]");
+  return out;
+}
+
 /** Write JSON to a temporary name, then rename it, so a kill never leaves half a file. */
 export function writeJsonAtomic(path: string, value: unknown): void {
   mkdirSync(dirname(path), { recursive: true });
