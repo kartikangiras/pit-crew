@@ -43,6 +43,18 @@ export async function git(cwd: string, args: string[], allowFail = false, token?
   }
 }
 
+/** What the crew's token needs on GitHub. */
+export const TOKEN_PERMISSIONS = "Contents and Workflows: read and write; Actions and Pull requests: read and write; only on kartikangiras/typeorm";
+
+/** A refused push: 403, or "Permission to … denied". */
+export const isPermissionError = (message: string): boolean => /\b403\b|Permission to .* denied/i.test(message);
+
+/** A permission error says whose it is: the token's, and what it needs. */
+export function withPermissionHint(error: Error): Error {
+  if (!isPermissionError(error.message)) return error;
+  return new Error(`${error.message}\nGitHub refused the push: this is the token's permissions. The crew's token needs ${TOKEN_PERMISSIONS}.`);
+}
+
 const IDENTITY = ["-c", "user.name=Pit Crew", "-c", "user.email=pit-crew@users.noreply.invalid"];
 
 /** The Mechanic's own checkout of the fork. Plain git: Tirion never commits, pushes or needs the network. */
@@ -98,8 +110,25 @@ export class GitCheckout implements CheckoutPort {
     await git(this.path, ["add", "-A"]);
     const dirty = (await git(this.path, ["status", "--porcelain"])).trim() !== "";
     if (dirty) await git(this.path, [...IDENTITY, "commit", "--quiet", "-m", message]);
-    await git(this.path, ["push", "--quiet", "origin", `${branch}:${branch}`], false, this.token);
+    try {
+      await git(this.path, ["push", "--quiet", "origin", `${branch}:${branch}`], false, this.token);
+    } catch (error) {
+      throw withPermissionHint(error as Error);
+    }
     return dirty;
+  }
+
+  /**
+   * Proves the push right the way the crew pushes: `git push --dry-run` of HEAD to a throwaway branch name, with the token
+   * in the extra header. Nothing is written, but GitHub's receive-pack still has to accept the token. Throws git's
+   * (redacted) message, with the list of permissions when it is a permission error.
+   */
+  async checkPush(throwaway: string): Promise<void> {
+    try {
+      await git(this.path, ["push", "--dry-run", "origin", `HEAD:refs/heads/${throwaway}`], false, this.token);
+    } catch (error) {
+      throw withPermissionHint(error as Error);
+    }
   }
 }
 

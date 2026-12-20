@@ -4,7 +4,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { anthropicStream } from "./anthropic-stub.ts";
 import { loadRealData } from "../src/config.ts";
 import { GitHubRest } from "../src/github/rest.ts";
@@ -352,6 +352,36 @@ describe("--check", () => {
   afterAll(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
+  // A `git` that logs every call with its GIT_CONFIG_* header, answers a dry-run push as SHIM_PUSH says (ok, perm: a 403, net:
+  // no network), refuses a real push loudly, and runs the real git for everything else.
+  let gitLog = "";
+  beforeEach(() => {
+    const dir = tmp();
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    gitLog = join(dir, "git.log");
+    const real = execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    writeFileSync(
+      join(bin, "git"),
+      `#!/bin/sh
+echo "$* ::count=\${GIT_CONFIG_COUNT-unset} value=\${GIT_CONFIG_VALUE_0-}" >> "${gitLog}"
+case " $* " in
+  *" push "*)
+    case " $* " in *" --dry-run "*) ;; *) echo "REAL PUSH" >> "${gitLog}"; echo "a real push was attempted" >&2; exit 99 ;; esac
+    if [ "$SHIM_PUSH" = perm ]; then echo "remote: Permission to kartikangiras/typeorm.git denied to kartikangiras." >&2; echo "fatal: unable to access 'https://github.com/kartikangiras/typeorm.git/': The requested URL returned error: 403 header \${GIT_CONFIG_VALUE_0}" >&2; exit 128; fi
+    if [ "$SHIM_PUSH" = net ]; then echo "fatal: unable to access 'https://github.com/kartikangiras/typeorm.git/': Could not resolve host: github.com" >&2; exit 128; fi
+    exit 0 ;;
+esac
+exec "${real}" "$@"
+`,
+    );
+    chmodSync(join(bin, "git"), 0o755);
+    vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+    vi.stubEnv("GIT_CONFIG_COUNT", undefined as unknown as string);
+  });
+  const gitCalls = () => (existsSync(gitLog) ? readFileSync(gitLog, "utf8").trim().split("\n").filter(Boolean) : []);
+  const pushes = () => gitCalls().filter((line) => line.startsWith("push"));
+
   // A stand-in for Anthropic's Messages API: the one short answer the check asks for, streamed as the real one does.
   const good = () => ({
     "/v1/messages": { stream: anthropicStream("OK") },
@@ -402,7 +432,8 @@ else process.exit(2);
       "ok    tirion --version: tirion 0.5.0 (stand-in)",
       "info  tirion vortex status (report only): exit 0: vortex: ready | models: 3",
       expect.stringMatching(/^ok    .*fork is a clone of kartikangiras\/typeorm$/),
-      "ok    the token can read and push to kartikangiras/typeorm",
+      "ok    the account behind the token can read and push to kartikangiras/typeorm (the account's rights, not proof of the token's)",
+      "ok    a test push (git push --dry-run, nothing written) to kartikangiras/typeorm with the token was accepted",
       "ok    the token cannot write to typeorm/typeorm (push=false)",
       "ok    SonarQube project kartikangiras_typeorm is reachable",
       "ok    every required check passed",
@@ -413,6 +444,44 @@ else process.exit(2);
     expect(keys).toEqual([KEY]); // the model call carried the key, which is in this environment object and not in process.env
     expect(result.text).not.toContain(TOKEN);
     expect(result.text).not.toContain(KEY);
+  });
+  it("proves the push right with a dry run through the crew's own token header, and pushes nothing", async () => {
+    const result = await check(settings());
+    expect(result.code, result.text).toBe(0);
+    expect(pushes()).toHaveLength(1);
+    expect(pushes()[0]).toMatch(/^push --dry-run origin HEAD:refs\/heads\/pit-crew\/check-push-\d+ ::count=1 value=AUTHORIZATION: basic /);
+    const basic = Buffer.from(`x-access-token:${TOKEN}`).toString("base64");
+    expect(pushes()[0]).toContain(`value=AUTHORIZATION: basic ${basic}`);
+    expect(gitCalls().filter((line) => !line.startsWith("push") && !line.includes("count=unset"))).toEqual([]); // only the push gets the header
+    expect(gitCalls().join("\n")).not.toContain("REAL PUSH");
+    expect(result.text).not.toContain(basic);
+  });
+  it("fails when the test push is refused, with git's redacted message and the permissions the token needs", async () => {
+    vi.stubEnv("SHIM_PUSH", "perm");
+    const result = await check(settings());
+    expect(result.code).toBe(1);
+    const line = result.lines.find((l) => l.includes("test push"))!;
+    expect(line).toMatch(/^FAIL  a test push to kartikangiras\/typeorm with the token was refused: /);
+    expect(line).toContain("Permission to kartikangiras/typeorm.git denied to kartikangiras.");
+    expect(line).toContain("error: 403");
+    expect(line).toContain("Contents and Workflows: read and write; Actions and Pull requests: read and write; only on kartikangiras/typeorm");
+    expect(result.text).not.toContain(TOKEN);
+    expect(result.text).not.toContain(Buffer.from(`x-access-token:${TOKEN}`).toString("base64"));
+    expect(result.text).toContain("ok    the account behind the token can read and push"); // the account's rights alone proved nothing
+    expect(gitCalls().join("\n")).not.toContain("REAL PUSH");
+  });
+  it("names the permissions when the test push fails for another reason too", async () => {
+    vi.stubEnv("SHIM_PUSH", "net");
+    const result = await check(settings());
+    expect(result.code).toBe(1);
+    expect(result.text).toContain("Could not resolve host: github.com");
+    expect(result.text).toContain("the crew's token needs Contents and Workflows");
+  });
+  it("does not test-push without a token or from a checkout that is not the fork", async () => {
+    await check(settings({ GITHUB_TOKEN: undefined }));
+    expect(pushes()).toEqual([]);
+    await check(settings(), { forkDir: fork("https://github.com/typeorm/typeorm.git") });
+    expect(pushes()).toEqual([]);
   });
   it("prints the limits it will use", async () => {
     expect((await check(settings({ MAX_JOBS: "40", BUDGET_USD: "7.5" }))).lines).toContain("info  MAX_JOBS=40 BUDGET_USD=7.5");
@@ -463,7 +532,7 @@ else process.exit(2);
   });
   it("fails when the token cannot push to the fork, or is rejected, or cannot see it", async () => {
     const read = { ...good(), "/repos/kartikangiras/typeorm": { json: { permissions: { pull: true, push: false } } } };
-    expect((await check(settings(), { routes: read })).text).toContain("FAIL  the token can read kartikangiras/typeorm but cannot push there (permissions: pull=true, push=false)");
+    expect((await check(settings(), { routes: read })).text).toContain("FAIL  the account behind the token can read kartikangiras/typeorm but cannot push there (permissions: pull=true, push=false)");
     const rejected = { ...good(), "/repos/kartikangiras/typeorm": { status: 401 } };
     expect((await check(settings(), { routes: rejected })).text).toContain("FAIL  GitHub rejected the token (401)");
     const hidden = { ...good(), "/repos/kartikangiras/typeorm": { status: 404 } };

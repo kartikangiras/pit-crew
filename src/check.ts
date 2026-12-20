@@ -3,7 +3,7 @@ import { promisify } from "node:util";
 import { callAgent, modelFromEnv } from "./agents.ts";
 import { FORK_DIR, FORK_URL, budgetFrom, maxJobsFrom } from "./config.ts";
 import { GITHUB_API, OWNER, REPO, SONARCLOUD, checkBase } from "./github/rest.ts";
-import { git } from "./git.ts";
+import { GitCheckout, TOKEN_PERMISSIONS, git } from "./git.ts";
 import { tirionEnv } from "./tirion-launcher.ts";
 import { redactSecrets, secretsOf } from "./util.ts";
 
@@ -126,7 +126,8 @@ export async function runCheck(options: CheckOptions): Promise<number> {
   // 3. The checkout.
   const forkDir = options.forkDir ?? FORK_DIR;
   const origin = (await git(forkDir, ["remote", "get-url", "origin"], true)).trim();
-  if (FORK_URL.test(origin)) say("ok", `${forkDir} is a clone of ${OWNER}/${REPO}`);
+  const isFork = FORK_URL.test(origin);
+  if (isFork) say("ok", `${forkDir} is a clone of ${OWNER}/${REPO}`);
   else say("FAIL", `${forkDir} is not a clone of ${OWNER}/${REPO} (its origin is not the fork)`); // the URL is not printed: it could hold a credential
 
   // 4. GitHub, read-only requests.
@@ -144,10 +145,22 @@ export async function runCheck(options: CheckOptions): Promise<number> {
       }
     };
     const fork = await get(`/repos/${OWNER}/${REPO}`);
-    if (fork.status === 200 && fork.body?.permissions?.pull && fork.body.permissions.push) say("ok", `the token can read and push to ${OWNER}/${REPO}`);
-    else if (fork.status === 200) say("FAIL", `the token can read ${OWNER}/${REPO} but cannot push there (permissions: pull=${fork.body?.permissions?.pull}, push=${fork.body?.permissions?.push})`);
+    // These are the rights of the account behind the token, not of a fine-grained token: the test push below is the proof.
+    if (fork.status === 200 && fork.body?.permissions?.pull && fork.body.permissions.push) say("ok", `the account behind the token can read and push to ${OWNER}/${REPO} (the account's rights, not proof of the token's)`);
+    else if (fork.status === 200) say("FAIL", `the account behind the token can read ${OWNER}/${REPO} but cannot push there (permissions: pull=${fork.body?.permissions?.pull}, push=${fork.body?.permissions?.push})`);
     else if (fork.status === 401) say("FAIL", "GitHub rejected the token (401)");
     else say("FAIL", `could not read ${OWNER}/${REPO} with the token (${fork.status === 0 ? "no answer" : `status ${fork.status}`})`);
+
+    // The proof of the push right: git's own dry run, as the crew pushes, to a branch name that is never created.
+    if (isFork) {
+      try {
+        await new GitCheckout(forkDir, token).checkPush(`pit-crew/check-push-${Date.now()}`);
+        say("ok", `a test push (git push --dry-run, nothing written) to ${OWNER}/${REPO} with the token was accepted`);
+      } catch (error) {
+        const text = (error as Error).message.replace(/\s*\n\s*/g, " | ").slice(0, 700);
+        say("FAIL", `a test push to ${OWNER}/${REPO} with the token was refused: ${text}${text.includes(TOKEN_PERMISSIONS) ? "" : ` | the crew's token needs ${TOKEN_PERMISSIONS}`}`);
+      }
+    }
 
     const upstream = await get("/repos/typeorm/typeorm");
     const rights = upstream.body?.permissions;
