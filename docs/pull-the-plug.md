@@ -1,0 +1,72 @@
+# Pull the plug
+
+`kill -9` the crew at any moment and start the same command again. It carries on from where it was: no GitHub run, branch,
+commit, pull request, merge or Tirion session is done twice, and the night keeps the end time it began with.
+
+Why this works:
+
+- Every step of an experiment is a checkpoint of its own Omega workflow (`runs/<date>/experiments/<id>.checkpoint.json`,
+  written to a temporary name and renamed). Each step first looks for what it may already have started: a branch, a pull
+  request, a run with its label (`<id>/time-1/new-2`), a Tirion result file.
+- Side effects are written down as intents before they happen (`runs/<date>/intents.json`).
+- The overnight loop keeps its own state in `runs/<date>/night.json` (start, end time, experiments, why it stopped). The
+  end-of-night comparison is saved in `final.json` and the report in `morning.md`, both written atomically.
+- Tirion runs in its own process group with its output in files next to its result file
+  (`runs/<date>/tirion/<session>.result.json.<launch>.stdout`), so killing the crew does not touch it. The restarted Mechanic
+  launches the same session id: Tirion answers "runs in another Tirion process" (the Mechanic waits) or the finished result
+  file is already there (the Mechanic reads it).
+
+## Try it in two minutes, with the fakes (no keys, no network)
+
+The fakes are a GitHub and a Tirion that keep their state in files, so they survive the kill like the real ones.
+
+```sh
+DEMO=$(mktemp -d)
+
+# 1. A whole night, killed (SIGKILL) right after the first commit was pushed. Expect "Killed: 9" or exit code 137.
+PITCREW_KILL='change/commitAndPush#1/after' node src/fakes/night-child.ts "$DEMO" '{}' 0
+
+# 2. The same command again: it carries on and ends with "done 0 the Analyst has no more ideas".
+node src/fakes/night-child.ts "$DEMO" '{}' 0
+
+# 3. Look: nothing twice. Every line is one thing that happened in the fake GitHub; none repeats.
+node -e 'const e=require(process.argv[1]).events;console.log(e.join("\n"));console.log("duplicates:",e.length-new Set(e).size)' "$DEMO/github.json"
+cat "$DEMO"/runs/*/morning.md
+```
+
+Other moments to kill at: `PITCREW_KILL=time/dispatch#3/after`, `merge/mergePullRequest#1/after`, `night/loop`,
+`final/dispatch#2/before`, `night/report/start`. Set `PITCREW_POINTS=$DEMO/points.txt` on a run to list every moment.
+To kill while Tirion is working and see the restart wait for it, give the fake Tirion time and kill the crew then:
+
+```sh
+DEMO=$(mktemp -d)
+PITCREW_KILL='tirion-running:exp-20261216-010000-change' node src/fakes/night-child.ts "$DEMO" '{}' 1500
+node src/fakes/night-child.ts "$DEMO" '{}' 1500
+```
+
+All of this, for hundreds of moments and several kills in a row, is `pnpm run kill-test`.
+
+## On a real night
+
+```sh
+pnpm run crew -- --hours 8
+```
+
+Pull the plug when you like: `pkill -9 -f "node src/main.ts"` (or `kill -9 <pid>`; `pgrep -f "node src/main.ts"` finds it).
+If Tirion is working, leave it, or kill it too. Then run exactly the same command:
+
+```sh
+pnpm run crew -- --hours 8
+```
+
+It prints `resume: night <date>, ends <the same end time>` and finishes the unfinished experiment first. To check that nothing
+was done twice:
+
+- `runs/<date>/log.md` is the timeline (a timestamp on every line); `log.jsonl` has the same events as JSON.
+- On GitHub, Actions: each run title is `Tests - <label>` and every label appears once (a retry has `/retry-1`). The fork has
+  one branch and one pull request per experiment, and one commit per Tirion session
+  (`git log --all --grep "Tirion-Session: <session id>"` in `.work/fork`).
+- `runs/<date>/tirion/` holds one `<session>.result.json` per session.
+
+A permanent error (for example a 403 about the token's permissions) stops the night with the message; fix the cause and run the
+same command: the night resumes with its first end time (up to 12 hours after it).
