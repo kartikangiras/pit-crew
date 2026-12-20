@@ -98,6 +98,15 @@ interface RawIssue {
   line?: number;
 }
 
+/** The fine-grained token permission a call needs, by its path. */
+export function permissionFor(method: string, path: string): string {
+  const write = method === "GET" ? "read" : "write";
+  if (/\/pulls(\/|$)/.test(path)) return `Pull requests: ${write}`;
+  if (/\/actions\//.test(path)) return `Actions: ${write}`;
+  if (/\/check-runs/.test(path)) return "Checks: read";
+  return `Contents: ${write}`;
+}
+
 /** A request that may have been carried out although we got no answer (a 5xx or a reset). Repeating it blindly could do it twice. */
 class UncertainRequestError extends Error {}
 
@@ -253,7 +262,9 @@ export class GitHubRest implements GitHubPort {
 
   private async fail(method: string, res: Response, target: string): Promise<never> {
     const text = (await res.text().catch(() => "")).slice(0, 300);
-    throw new HttpError(res.status, this.redact(`${method} ${new URL(target, this.api).pathname} answered ${res.status}: ${text}`));
+    const path = new URL(target, this.api).pathname;
+    const hint = res.status === 403 && /Resource not accessible by (personal access )?token/i.test(text) ? `\nThis is the token's settings: it lacks ${permissionFor(method, path)}.` : "";
+    throw new HttpError(res.status, this.redact(`${method} ${path} answered ${res.status}: ${text}${hint}`));
   }
 
   private async json<T>(method: string, target: string, body?: unknown): Promise<T> {

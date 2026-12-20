@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { crc32 } from "node:zlib";
 import { afterEach, beforeAll, afterAll, describe, expect, it, vi } from "vitest";
-import { GitHubRest, nextLink, type RestOptions } from "../src/github/rest.ts";
+import { GitHubRest, nextLink, permissionFor, type RestOptions } from "../src/github/rest.ts";
 
 const TOKEN = "ghp_SECRETtoken0123456789abcdef";
 const TOKEN_B64 = Buffer.from(`x-access-token:${TOKEN}`).toString("base64");
@@ -503,6 +503,21 @@ describe("retries and rate limits", () => {
     on(list, { status: 403, json: { message: "Resource not accessible by personal access token" } });
     await expect(client().getRun(1)).rejects.toThrow(/answered 403: .*not accessible/);
     expect(count(list)).toBe(1);
+  });
+  it("says which token permission a call needs when GitHub answers 403 Resource not accessible", async () => {
+    const denied = { status: 403, json: { message: "Resource not accessible by personal access token" } };
+    on(`POST ${R}/pulls`, denied);
+    on(`POST ${R}/actions/workflows/tests.yml/dispatches`, denied);
+    on(`GET ${R}/actions/runs/1/jobs`, denied);
+    on(`GET ${R}/contents`, denied);
+    const gh = client();
+    await expect(gh.createPullRequest({ head: "h", base: "master", title: "t", body: "b" })).rejects.toThrow(/answered 403: .*\nThis is the token's settings: it lacks Pull requests: write\./);
+    await expect(gh.dispatch({ ref: "r", only: "o", label: "l" })).rejects.toThrow("it lacks Actions: write.");
+    await expect(gh.listJobs(1)).rejects.toThrow("it lacks Actions: read.");
+    expect(permissionFor("PUT", `${R}/git/refs`)).toBe("Contents: write");
+    expect(permissionFor("GET", `${R}/commits/x/check-runs`)).toBe("Checks: read");
+    const message = await gh.createPullRequest({ head: "h", base: "master", title: "t", body: "b" }).catch((e: Error) => e.message);
+    expect(message).not.toContain(TOKEN);
   });
   it("refuses to wait longer than the cap, and says how long it was asked to", async () => {
     on(list, { status: 429, headers: { "retry-after": "600" } });

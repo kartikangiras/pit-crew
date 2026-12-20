@@ -383,7 +383,10 @@ exec "${real}" "$@"
   const pushes = () => gitCalls().filter((line) => line.startsWith("push"));
 
   // A stand-in for Anthropic's Messages API: the one short answer the check asks for, streamed as the real one does.
+  const R = "/repos/kartikangiras/typeorm";
   const good = () => ({
+    [`${R}/pulls`]: { status: 422, json: { message: "Validation Failed" } },
+    [`${R}/actions/workflows/tests.yml/dispatches`]: { status: 422, json: { message: "No ref found" } },
     "/v1/messages": { stream: anthropicStream("OK") },
     "/repos/kartikangiras/typeorm": { json: { permissions: { pull: true, push: true } } },
     "/repos/typeorm/typeorm": { json: { permissions: { pull: true, push: false, admin: false } } },
@@ -434,13 +437,16 @@ else process.exit(2);
       expect.stringMatching(/^ok    .*fork is a clone of kartikangiras\/typeorm$/),
       "ok    the account behind the token can read and push to kartikangiras/typeorm (the account's rights, not proof of the token's)",
       "ok    a test push (git push --dry-run, nothing written) to kartikangiras/typeorm with the token was accepted",
+      "ok    Pull requests: write is allowed for the token (a test pull request: 422, nothing created)",
+      "ok    Actions: write is allowed for the token (a test workflow dispatch: 422, nothing created)",
       "ok    the token cannot write to typeorm/typeorm (push=false)",
       "ok    SonarQube project kartikangiras_typeorm is reachable",
       "ok    every required check passed",
     ]);
-    expect(writes).toEqual(["POST /v1/messages"]); // the one model call; nothing is written to GitHub
+    // The model call, and the two probes GitHub refuses as invalid: nothing is created.
+    expect(writes).toEqual(["POST /v1/messages", `POST ${R}/pulls`, `POST ${R}/actions/workflows/tests.yml/dispatches`]);
     expect(methods.filter((m) => m === "GET").length).toBe(3);
-    expect(auth.filter((a) => a !== undefined)).toEqual([`Bearer ${TOKEN}`, `Bearer ${TOKEN}`]); // SonarQube gets no token
+    expect(auth.filter((a) => a !== undefined)).toEqual(Array(4).fill(`Bearer ${TOKEN}`)); // 2 reads, 2 probes; SonarQube gets no token
     expect(keys).toEqual([KEY]); // the model call carried the key, which is in this environment object and not in process.env
     expect(result.text).not.toContain(TOKEN);
     expect(result.text).not.toContain(KEY);
@@ -482,6 +488,25 @@ else process.exit(2);
     expect(pushes()).toEqual([]);
     await check(settings(), { forkDir: fork("https://github.com/typeorm/typeorm.git") });
     expect(pushes()).toEqual([]);
+  });
+  it("names the missing permission when a write probe is refused with 403", async () => {
+    const denied = { status: 403, json: { message: "Resource not accessible by personal access token" } };
+    const noPulls = await check(settings(), { routes: { ...good(), [`${R}/pulls`]: denied } });
+    expect(noPulls.code).toBe(1);
+    expect(noPulls.text).toContain("FAIL  the token lacks Pull requests: write: a test pull request answered 403");
+    expect(noPulls.text).toContain("ok    Actions: write is allowed");
+    const noActions = await check(settings(), { routes: { ...good(), [`${R}/actions/workflows/tests.yml/dispatches`]: denied } });
+    expect(noActions.text).toContain("FAIL  the token lacks Actions: write: a test workflow dispatch answered 403");
+    expect(noActions.text).not.toContain(TOKEN);
+  });
+  it("fails when a probe creates something, saying to remove it by hand, and on any other answer", async () => {
+    const made = await check(settings(), { routes: { ...good(), [`${R}/pulls`]: { status: 201, json: {} }, [`${R}/actions/workflows/tests.yml/dispatches`]: { status: 204 } } });
+    expect(made.code).toBe(1);
+    expect(made.text).toMatch(/FAIL  a test pull request answered 201: something was created; remove it by hand \(a branch or pull request named pit-crew\/check-none-\d+\)/);
+    expect(made.text).toContain("FAIL  a test workflow dispatch answered 204: something was created");
+    const odd = await check(settings(), { routes: { ...good(), [`${R}/pulls`]: { status: 500 } } });
+    expect(odd.text).toContain("FAIL  a test pull request answered 500; Pull requests: write is not proven");
+    expect(odd.text).not.toContain(TOKEN);
   });
   it("prints the limits it will use", async () => {
     expect((await check(settings({ MAX_JOBS: "40", BUDGET_USD: "7.5" }))).lines).toContain("info  MAX_JOBS=40 BUDGET_USD=7.5");

@@ -162,6 +162,32 @@ export async function runCheck(options: CheckOptions): Promise<number> {
       }
     }
 
+    // Write permissions, proved without writing: a request GitHub checks the permission for and then refuses as invalid
+    // (422, nothing created) because the names cannot exist. Merging needs Contents and Pull requests write, so these two
+    // plus the dry-run push above cover every write the crew makes.
+    const none = `pit-crew/check-none-${Date.now()}`;
+    const probe = async (label: string, permission: string, path: string, body: object) => {
+      let status = 0;
+      try {
+        const res = await doFetch(`${api}${path}`, {
+          method: "POST",
+          headers: { accept: "application/vnd.github+json", authorization: `Bearer ${token}`, "content-type": "application/json", "user-agent": "pit-crew", "x-github-api-version": "2022-11-28" },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(30_000),
+        });
+        status = res.status;
+        await res.arrayBuffer().catch(() => undefined);
+      } catch {
+        status = 0;
+      }
+      if (status === 422 || status === 404) say("ok", `${permission} is allowed for the token (${label}: ${status}, nothing created)`);
+      else if (status === 403) say("FAIL", `the token lacks ${permission}: ${label} answered 403 (set it in the token's settings on GitHub)`);
+      else if (status >= 200 && status < 300) say("FAIL", `${label} answered ${status}: something was created; remove it by hand (a branch or pull request named ${none})`);
+      else say("FAIL", `${label} answered ${status === 0 ? "nothing" : status}; ${permission} is not proven`);
+    };
+    await probe("a test pull request", "Pull requests: write", `/repos/${OWNER}/${REPO}/pulls`, { title: "pit-crew check", head: `${OWNER}:${none}`, base: "master" });
+    await probe("a test workflow dispatch", "Actions: write", `/repos/${OWNER}/${REPO}/actions/workflows/tests.yml/dispatches`, { ref: none });
+
     const upstream = await get("/repos/typeorm/typeorm");
     const rights = upstream.body?.permissions;
     if (upstream.status === 200 && rights && rights.push === false && !rights.admin && !rights.maintain) say("ok", "the token cannot write to typeorm/typeorm (push=false)");
