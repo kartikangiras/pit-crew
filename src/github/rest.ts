@@ -120,7 +120,28 @@ export function checkBase(name: string, value: string, official: string): string
   return url.origin;
 }
 
-const nextLink = (header: string | null): string | null => /<([^>]+)>;\s*rel="next"/.exec(header ?? "")?.[1] ?? null;
+/**
+ * The `rel="next"` URL of a Link header, read by scanning (indexOf), not by a regular expression that could backtrack:
+ * `<url>; rel="next", <url>; rel="last"`. Each entry is `<url>` followed by `;`-separated parameters up to the next comma.
+ */
+export function nextLink(header: string | null): string | null {
+  let at = 0;
+  const text = header ?? "";
+  for (;;) {
+    const open = text.indexOf("<", at);
+    const close = open < 0 ? -1 : text.indexOf(">", open + 1);
+    if (close < 0) return null;
+    const comma = text.indexOf(",", close);
+    const end = comma < 0 ? text.length : comma;
+    const isNext = text
+      .slice(close + 1, end)
+      .split(";")
+      .some((param) => param.trim() === 'rel="next"');
+    if (isNext && close > open + 1) return text.slice(open + 1, close);
+    if (comma < 0) return null;
+    at = comma + 1;
+  }
+}
 
 /** The real GitHub, for the fork kartikangiras/typeorm only. */
 export class GitHubRest implements GitHubPort {

@@ -128,3 +128,12 @@ describe("the real config", () => {
     expect(realConfig({}, { runsRoot: "nowhere" }).analystContext().backlog).toEqual(BACKLOG);
   });
 });
+
+describe("byCode", () => {
+  it("sorts names the way the code always did", async () => {
+    const { byCode } = await import("../src/util.ts");
+    expect(["2026-12-20", "2026-12-19", "2026-12-2"].sort(byCode)).toEqual(["2026-12-19", "2026-12-2", "2026-12-20"]);
+    expect(["exp-20261220-180430", "exp-20261219-231501", "exp-20261220-001502"].sort(byCode)).toEqual(["exp-20261219-231501", "exp-20261220-001502", "exp-20261220-180430"]);
+    expect(byCode("a", "a")).toBe(0);
+  });
+});

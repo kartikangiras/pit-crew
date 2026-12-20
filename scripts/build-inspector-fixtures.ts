@@ -86,7 +86,7 @@ interface FixtureRun {
 
 function readRun(dir: string): FixtureRun {
   const artifacts = join(dir, "artifacts");
-  const names = readdirSync(artifacts).sort();
+  const names = readdirSync(artifacts).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const run = JSON.parse(readFileSync(join(dir, "run.json"), "utf8")) as { head_sha: string };
   const evidence = names
     .filter((name) => name.startsWith("evidence-"))

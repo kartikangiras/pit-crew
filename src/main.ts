@@ -11,7 +11,7 @@ import { Mechanic } from "./mechanic.ts";
 import { CostLedger, EventLog, ExperimentStore, RunDir } from "./store.ts";
 import { Timekeeper } from "./timekeeper/timekeeper.ts";
 import { RealTirion } from "./tirion-launcher.ts";
-import { readJson, redactSecrets, secretsOf } from "./util.ts";
+import { byCode, readJson, redactSecrets, secretsOf } from "./util.ts";
 import { runExperiment } from "./workflow.ts";
 
 export const USAGE = `usage: pnpm run crew -- --check
@@ -82,7 +82,7 @@ export function findUnfinished(runsRoot: string): { date: string; id: string } |
       if (saved?.checkpoint?.phase !== "finished") experiments.push({ date, id });
     }
   }
-  experiments.sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+  experiments.sort((a, b) => byCode(b.id, a.id)); // newest first
   return experiments[0] ?? null;
 }
 

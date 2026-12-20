@@ -37,6 +37,9 @@ export function childPaths(args: { sessionId: string; stateDir: string; resultFi
   };
 }
 
+/** Orders strings by their characters' code units, so `2026-12-20` and `exp-20261220-180430` sort as they always did. */
+export const byCode = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
 /** The values that must never be printed: the GitHub token and every key, token, secret or password in the environment. */
 export function secretsOf(env: NodeJS.ProcessEnv): string[] {
   return Object.entries(env)

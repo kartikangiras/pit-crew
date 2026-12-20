@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import type { ExperimentConfig } from "./experiment.ts";
 import { targetFor } from "./targets.ts";
 import type { SimJob } from "./timekeeper/calculator.ts";
-import { median, readJson } from "./util.ts";
+import { byCode, median, readJson } from "./util.ts";
 import type { JobInfo } from "./types.ts";
 import { stageDurationMs } from "./timekeeper/rules.ts";
 import type { ExperimentRecord } from "./types.ts";
@@ -74,9 +74,10 @@ export function baselineOf(data: RealData): { medianMs: number; runIds: number[]
 
 /** Jobs a run of `only` (such as `oracle-22`) puts on the machines: the test jobs of that database and Node version. */
 export function jobsPerRun(table: readonly SimJob[], only: string): number {
-  const match = /^(.+)-(\d+)$/.exec(only);
-  if (!match) return table.length; // "all"
-  const regex = new RegExp(targetFor(match[1]!, Number(match[2])).jobRegex);
+  const dash = only.lastIndexOf("-"); // `oracle-22`: the Node version follows the last dash (no backtracking regex)
+  const node = only.slice(dash + 1);
+  if (dash < 1 || node === "" || !/^\d+$/.test(node)) return table.length; // "all"
+  const regex = new RegExp(targetFor(only.slice(0, dash), Number(node)).jobRegex);
   return Math.max(1, table.filter((job) => regex.test(job.name)).length);
 }
 
@@ -84,10 +85,10 @@ export function jobsPerRun(table: readonly SimJob[], only: string): number {
 export function historyLines(runsRoot: string): string[] {
   const lines: string[] = [];
   if (!existsSync(runsRoot)) return lines;
-  for (const date of readdirSync(runsRoot).sort()) {
+  for (const date of readdirSync(runsRoot).sort(byCode)) {
     const dir = join(runsRoot, date, "experiments");
     if (!existsSync(dir)) continue;
-    for (const file of readdirSync(dir).sort()) {
+    for (const file of readdirSync(dir).sort(byCode)) {
       if (!file.endsWith(".json") || file.endsWith(".checkpoint.json")) continue;
       const record = readJson<ExperimentRecord>(join(dir, file));
       if (record?.verdict !== undefined && record.pick) lines.push(`${record.pick.pick.idea}: ${record.verdict} (${record.verdictReason ?? ""})`);

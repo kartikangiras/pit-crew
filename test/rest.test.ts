@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { crc32 } from "node:zlib";
 import { afterEach, beforeAll, afterAll, describe, expect, it, vi } from "vitest";
-import { GitHubRest, type RestOptions } from "../src/github/rest.ts";
+import { GitHubRest, nextLink, type RestOptions } from "../src/github/rest.ts";
 
 const TOKEN = "ghp_SECRETtoken0123456789abcdef";
 const TOKEN_B64 = Buffer.from(`x-access-token:${TOKEN}`).toString("base64");
@@ -554,5 +554,23 @@ describe("the token", () => {
     expect(messages[3]).toContain("answered 401: [redacted]");
     for (const request of seen) expect(request.headers.authorization).toBe(`Bearer ${TOKEN}`);
     for (const spy of logs) expect(spy).not.toHaveBeenCalled();
+  });
+});
+
+describe("reading a Link header", () => {
+  it("finds the next page among several links, whatever the order, spacing and commas in the URL", () => {
+    expect(nextLink(null)).toBeNull();
+    expect(nextLink("")).toBeNull();
+    expect(nextLink('<https://a/x?page=2>; rel="next", <https://a/x?page=9>; rel="last"')).toBe("https://a/x?page=2");
+    expect(nextLink('<https://a/x?page=1>; rel="prev", <https://a/x?page=3>; rel="next"')).toBe("https://a/x?page=3");
+    expect(nextLink('<https://a/x?ids=1,2>;rel="next"')).toBe("https://a/x?ids=1,2");
+    expect(nextLink('<https://a/x>; foo="bar" ;  rel="next"')).toBe("https://a/x");
+  });
+  it("has no next page when there is none, or the header is broken", () => {
+    expect(nextLink('<https://a/x?page=1>; rel="prev", <https://a/x?page=9>; rel="last"')).toBeNull();
+    expect(nextLink('<https://a/x; rel="next"')).toBeNull();
+    expect(nextLink('<>; rel="next"')).toBeNull();
+    expect(nextLink('rel="next"')).toBeNull();
+    expect(nextLink("<".repeat(50_000))).toBeNull(); // linear: no catastrophic backtracking
   });
 });
