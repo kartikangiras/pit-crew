@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { TransientError } from "./transient.ts";
 import { readJson, sleep } from "./util.ts";
 
 export interface TirionLaunch {
@@ -93,7 +94,11 @@ export class Mechanic {
         await this.options.sleep(this.options.pollMs);
         continue;
       }
-      if (exit.exitCode === 75 && retries < this.options.maxRetries) {
+      if (exit.exitCode === 75) {
+        if (retries >= this.options.maxRetries) {
+          // Not a verdict on the work: the experiment's step is repeated from its checkpoint, and this session continues.
+          throw new TransientError(`Tirion exited 75 (the model connection was lost) ${retries + 1} times: ${exit.stderr.trim().slice(-300)}`);
+        }
         retries++; // the model connection dropped; safe to repeat
         continue;
       }
