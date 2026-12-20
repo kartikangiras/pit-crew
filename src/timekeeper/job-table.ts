@@ -29,6 +29,9 @@ export interface RunJobs {
  */
 const TEST_STAGE = /^tests-(linux \(\d+\)|windows) \/ /;
 
+/** The same pattern as a string, for `ExperimentConfig.stagePattern`. */
+export const TEST_STAGE_PATTERN = TEST_STAGE.source;
+
 export const isTestStageJob = (job: RunJob): boolean =>
   TEST_STAGE.test(job.name) && job.conclusion !== "skipped" && job.started_at !== null && job.completed_at !== null;
 

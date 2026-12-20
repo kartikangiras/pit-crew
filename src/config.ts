@@ -1,0 +1,133 @@
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { ExperimentConfig } from "./experiment.ts";
+import { targetFor } from "./targets.ts";
+import type { SimJob } from "./timekeeper/calculator.ts";
+import { median, readJson } from "./util.ts";
+import type { JobInfo } from "./types.ts";
+import { stageDurationMs } from "./timekeeper/rules.ts";
+import type { ExperimentRecord } from "./types.ts";
+
+export const DEFAULT_MAX_JOBS = 20;
+export const DEFAULT_BUDGET_USD = 15;
+/** The Mechanic's clone of the fork, inside this project and ignored by git. */
+export const FORK_DIR = ".work/fork";
+export const FORK_URL = /github\.com[:/]kartikangiras\/typeorm(\.git)?$/;
+
+/** A positive whole number from the environment, or the default; throws on anything else, naming the variable only. */
+export function maxJobsFrom(env: NodeJS.ProcessEnv): number {
+  const text = env.MAX_JOBS?.trim();
+  if (!text) return DEFAULT_MAX_JOBS;
+  const value = Number(text);
+  if (!Number.isInteger(value) || value < 1) throw new Error("MAX_JOBS must be a whole number of at least 1");
+  return value;
+}
+
+/** A positive amount of US dollars from the environment, or the default; throws on anything else, naming the variable only. */
+export function budgetFrom(env: NodeJS.ProcessEnv): number {
+  const text = env.BUDGET_USD?.trim();
+  if (!text) return DEFAULT_BUDGET_USD;
+  const value = Number(text);
+  if (!Number.isFinite(value) || value <= 0) throw new Error("BUDGET_USD must be a number above 0");
+  return value;
+}
+
+/** One whole-pipeline run of the baseline branch, as saved by scripts/build-real-config.ts. */
+export interface BaselineRun {
+  label: string;
+  id: number;
+  url: string;
+  headSha: string;
+  runConclusion: string;
+  /** Whether the run is a yardstick. See `baselineOf`. */
+  counted: boolean;
+  reason: string;
+  /** Its test-stage jobs, as the Timekeeper reads a new run's. */
+  stageJobs: JobInfo[];
+}
+
+export interface RealData {
+  stagePattern: string;
+  jobTable: SimJob[];
+  baseline: BaselineRun[];
+}
+
+export const loadRealData = (file = fileURLToPath(new URL("./data/real-config.json", import.meta.url))): RealData => JSON.parse(readFileSync(file, "utf8")) as RealData;
+
+/**
+ * The baseline: the whole-pipeline runs of `pit-crew-baseline` that count, and their median time, worked out with
+ * `stageDurationMs`, the function `judgePipeline` uses on a new run (first test job created to last one finished).
+ *
+ * Baseline 1 and 2 count. Baseline 3 does not: it lost its Oracle Node 22 job to an unhealthy container before any test ran.
+ * The Timekeeper calls such a run "no result" and never judges it, so it can't be the yardstick for the runs it is
+ * compared with. (It also has no evidence or coverage file for that job, which the tests-and-coverage comparison needs.)
+ * All three concluded "failure" only because of a lint error at evidence-reporter.ts:19, which is outside the test stage
+ * and fixed on master; that does not matter for the stage's time. The median of two runs is their mean: 701 s.
+ * Run baseline-3 again to get a third.
+ */
+export function baselineOf(data: RealData): { medianMs: number; runIds: number[] } {
+  const counted = data.baseline.filter((run) => run.counted);
+  if (counted.length === 0) throw new Error("no baseline run counts");
+  return { medianMs: median(counted.map((run) => stageDurationMs(run.stageJobs))), runIds: counted.map((run) => run.id) };
+}
+
+/** Jobs a run of `only` (such as `oracle-22`) puts on the machines: the test jobs of that database and Node version. */
+export function jobsPerRun(table: readonly SimJob[], only: string): number {
+  const match = /^(.+)-(\d+)$/.exec(only);
+  if (!match) return table.length; // "all"
+  const regex = new RegExp(targetFor(match[1]!, Number(match[2])).jobRegex);
+  return Math.max(1, table.filter((job) => regex.test(job.name)).length);
+}
+
+/** One line for each finished experiment of every night, so the Analyst does not try the same thing twice. */
+export function historyLines(runsRoot: string): string[] {
+  const lines: string[] = [];
+  if (!existsSync(runsRoot)) return lines;
+  for (const date of readdirSync(runsRoot).sort()) {
+    const dir = join(runsRoot, date, "experiments");
+    if (!existsSync(dir)) continue;
+    for (const file of readdirSync(dir).sort()) {
+      if (!file.endsWith(".json") || file.endsWith(".checkpoint.json")) continue;
+      const record = readJson<ExperimentRecord>(join(dir, file));
+      if (record?.verdict !== undefined && record.pick) lines.push(`${record.pick.pick.idea}: ${record.verdict} (${record.verdictReason ?? ""})`);
+    }
+  }
+  return lines;
+}
+
+/** Ideas to try, in order. Tried ones show up in the history. */
+export const BACKLOG = ["Split oracle into two parts", "Split sap into two parts"];
+
+export interface ConfigOptions {
+  data?: RealData;
+  runsRoot: string;
+  /** A suggestion from `--idea`: it goes first in the backlog. */
+  idea?: string;
+}
+
+/** The real configuration for the fork: master, the real job table and the real baseline. */
+export function realConfig(env: NodeJS.ProcessEnv, options: ConfigOptions): ExperimentConfig {
+  const data = options.data ?? loadRealData();
+  const baseline = baselineOf(data);
+  return {
+    baseRef: "master",
+    baselineRef: "pit-crew-baseline",
+    branchPrefix: "pit-crew",
+    maxGateFixes: 2,
+    gatePollMs: 30_000,
+    gateTimeoutMs: 30 * 60_000,
+    maxJobs: maxJobsFrom(env),
+    nodes: [22, 26],
+    jobsPerRun: (only) => jobsPerRun(data.jobTable, only),
+    // A typical run: the median of each test-stage job over 13 real TypeORM runs (scripts/build-real-config.ts).
+    jobTable: () => data.jobTable.map((job) => ({ ...job })),
+    analystContext: () => ({
+      backlog: [...(options.idea ? [`Suggested by the operator, try this first: ${options.idea}`] : []), ...BACKLOG],
+      history: historyLines(options.runsRoot),
+    }),
+    baselineMedianMs: () => baseline.medianMs,
+    baselineRunIds: () => baseline.runIds,
+    stagePattern: data.stagePattern,
+  };
+}
