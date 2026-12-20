@@ -7,6 +7,8 @@ import { GitHubRest, type RestOptions } from "../src/github/rest.ts";
 const TOKEN = "ghp_SECRETtoken0123456789abcdef";
 const TOKEN_B64 = Buffer.from(`x-access-token:${TOKEN}`).toString("base64");
 const R = "/repos/kartikangiras/typeorm";
+/** Only the runs of tests.yml are listed. */
+const LIST = `${R}/actions/workflows/tests.yml/runs`;
 
 interface Seen {
   method: string;
@@ -157,7 +159,7 @@ describe("construction", () => {
   });
   it("uses the real fetch, clock and sleep when none are given", async () => {
     on(`GET ${R}/actions/runs/5`, { json: rawRun(5, "x") });
-    on(`GET ${R}/actions/runs`, { json: { workflow_runs: [] } });
+    on(`GET ${LIST}`, { json: { workflow_runs: [] } });
     const real = new GitHubRest({ token: TOKEN, apiBase: base });
     expect((await real.getRun(5)).id).toBe(5);
   });
@@ -165,7 +167,7 @@ describe("construction", () => {
 
 describe("runs", () => {
   it("serves findRunByLabel and getRun from one list request every 30 seconds", async () => {
-    on(`GET ${R}/actions/runs`, { json: { workflow_runs: [rawRun(11, "exp-001/old-1", "in_progress", null), rawRun(12, "exp-001/new-1")] } });
+    on(`GET ${LIST}`, { json: { workflow_runs: [rawRun(11, "exp-001/old-1", "in_progress", null), rawRun(12, "exp-001/new-1")] } });
     const gh = client();
     expect(await gh.findRunByLabel("exp-001/old-1")).toEqual({
       id: 11,
@@ -177,24 +179,24 @@ describe("runs", () => {
     });
     expect((await gh.getRun(12)).conclusion).toBe("success");
     expect(await gh.findRunByLabel("nope")).toBeNull();
-    expect(count(`GET ${R}/actions/runs`)).toBe(1);
+    expect(count(`GET ${LIST}`)).toBe(1);
     expect(seen[0]!.query.get("per_page")).toBe("100");
     now += 29_000;
     await gh.getRun(11);
-    expect(count(`GET ${R}/actions/runs`)).toBe(1);
+    expect(count(`GET ${LIST}`)).toBe(1);
     now += 1_000;
     await gh.getRun(11);
-    expect(count(`GET ${R}/actions/runs`)).toBe(2);
+    expect(count(`GET ${LIST}`)).toBe(2);
   });
   it("shares one request between callers that ask at the same time", async () => {
-    on(`GET ${R}/actions/runs`, { json: { workflow_runs: [rawRun(1, "a"), rawRun(2, "b"), rawRun(3, "c")] } });
+    on(`GET ${LIST}`, { json: { workflow_runs: [rawRun(1, "a"), rawRun(2, "b"), rawRun(3, "c")] } });
     const gh = client();
     const found = await Promise.all([gh.findRunByLabel("a"), gh.findRunByLabel("b"), gh.getRun(3)]);
     expect(found.map((r) => r?.id)).toEqual([1, 2, 3]);
-    expect(count(`GET ${R}/actions/runs`)).toBe(1);
+    expect(count(`GET ${LIST}`)).toBe(1);
   });
   it("takes the newest run when a label was run twice, and maps unusual states", async () => {
-    on(`GET ${R}/actions/runs`, {
+    on(`GET ${LIST}`, {
       json: {
         workflow_runs: [
           rawRun(20, "same", "completed", "failure"),
@@ -213,7 +215,7 @@ describe("runs", () => {
     expect((await gh.getRun(24)).label).toBe("Something else");
   });
   it("fetches a run that is not in the latest list, and fails for one that does not exist", async () => {
-    on(`GET ${R}/actions/runs`, { json: { workflow_runs: [] } });
+    on(`GET ${LIST}`, { json: { workflow_runs: [] } });
     on(`GET ${R}/actions/runs/99`, { json: rawRun(99, "old") });
     on(`GET ${R}/actions/runs/98`, { status: 404, json: { message: "Not Found" } });
     const gh = client();
@@ -229,6 +231,65 @@ describe("runs", () => {
     expect(seen[0]!.headers.authorization).toBe(`Bearer ${TOKEN}`);
     on(`POST ${R}/actions/workflows/tests.yml/dispatches`, { status: 422, json: { message: "No ref found" } });
     await expect(client().dispatch({ ref: "nope", only: "a", label: "b" })).rejects.toThrow(/answered 422: .*No ref found/);
+  });
+});
+
+describe("the run list and a dispatch that may have worked", () => {
+  const post = `POST ${R}/actions/workflows/tests.yml/dispatches`;
+  const request = { ref: "split-oracle", only: "oracle-22", label: "exp-001/new-1" };
+
+  it("lists the runs of tests.yml and no other workflow", async () => {
+    on(`GET ${LIST}`, { json: { workflow_runs: [] } });
+    await client().findRunByLabel("x");
+    expect(seen.map((s) => `${s.method} ${s.path}`)).toEqual([`GET ${R}/actions/workflows/tests.yml/runs`]);
+    expect(seen[0]!.query.get("per_page")).toBe("100");
+  });
+  it("does not dispatch again after a 5xx when the run exists: it waits 15 seconds and reads a fresh list", async () => {
+    on(post, { status: 502, body: "bad gateway" });
+    on(`GET ${LIST}`, { json: { workflow_runs: [rawRun(31, "exp-001/new-1")] } });
+    const gh = client();
+    await gh.findRunByLabel("other"); // a list read a moment ago does not count: the check reads again
+    now += 1000;
+    await gh.dispatch(request);
+    expect(count(post)).toBe(1);
+    expect(count(`GET ${LIST}`)).toBe(2);
+    expect(sleeps).toEqual([15_000]);
+    expect((await gh.findRunByLabel("exp-001/new-1"))?.id).toBe(31);
+  });
+  it("does not retry a 5xx in place, and dispatches again after a reset only when no run has the label", async () => {
+    on(post, (_s, call) => (call === 1 ? { destroy: true } : { status: 204 }));
+    on(`GET ${LIST}`, { json: { workflow_runs: [rawRun(1, "another label")] } });
+    await client().dispatch(request);
+    expect(count(post)).toBe(2);
+    expect(sleeps).toEqual([15_000]);
+    expect(JSON.parse(seen.filter((s) => s.method === "POST")[1]!.body).inputs.label).toBe("exp-001/new-1");
+  });
+  it("gives up after three dispatches that all failed without an answer and none has a run", async () => {
+    on(post, { status: 503 });
+    on(`GET ${LIST}`, { json: { workflow_runs: [] } });
+    await expect(client().dispatch(request)).rejects.toThrow(/status 503; dispatched 3 times and no run has the label exp-001\/new-1/);
+    expect(count(post)).toBe(3);
+    expect(sleeps).toEqual([15_000, 15_000]);
+  });
+  it("does not look for a run after a refusal that is plain, such as a 422", async () => {
+    on(post, { status: 422, json: { message: "Workflow does not have 'workflow_dispatch' trigger" } });
+    await expect(client().dispatch(request)).rejects.toThrow(/answered 422/);
+    expect(seen).toHaveLength(1);
+    expect(sleeps).toEqual([]);
+  });
+  it("still waits out a rate limit on a dispatch, because the request was refused", async () => {
+    on(post, (_s, call) => (call === 1 ? { status: 429, headers: { "retry-after": "4" } } : { status: 204 }));
+    await client().dispatch(request);
+    expect(count(post)).toBe(2);
+    expect(sleeps).toEqual([4000]);
+  });
+  it("shares a fresh list with a read that is already running", async () => {
+    on(post, { status: 500 });
+    on(`GET ${LIST}`, { json: { workflow_runs: [rawRun(8, "exp-001/new-1")] }, headers: {} });
+    const gh = client();
+    const [, dispatched] = await Promise.all([gh.findRunByLabel("nothing"), gh.dispatch(request)]);
+    expect(dispatched).toBeUndefined();
+    expect(count(post)).toBe(1);
   });
 });
 
@@ -391,7 +452,7 @@ describe("the gate", () => {
 
 describe("retries and rate limits", () => {
   const ok = { json: { workflow_runs: [rawRun(1, "a")] } };
-  const list = `GET ${R}/actions/runs`;
+  const list = `GET ${LIST}`;
 
   it("retries a 5xx with a growing wait", async () => {
     on(list, (_s, call) => (call < 3 ? { status: 502, body: "bad gateway" } : ok));
@@ -405,7 +466,7 @@ describe("retries and rate limits", () => {
   });
   it("gives up after the attempts, saying what went wrong", async () => {
     on(list, { status: 500 });
-    await expect(client().getRun(1)).rejects.toThrow(`GET ${R}/actions/runs failed after 5 attempt(s): status 500`);
+    await expect(client().getRun(1)).rejects.toThrow(`GET ${LIST} failed after 5 attempt(s): status 500`);
     expect(sleeps).toEqual([1000, 2000, 4000, 8000]);
     expect(count(list)).toBe(5);
     sleeps = [];
@@ -467,7 +528,7 @@ describe("the token", () => {
         messages.push(String((error as Error).message));
       }
     };
-    on(`GET ${R}/actions/runs`, echo);
+    on(`GET ${LIST}`, echo);
     on(`GET ${R}/actions/runs/1/jobs`, { status: 404, body: `not found for ${TOKEN}` });
     on(`POST ${R}/actions/workflows/tests.yml/dispatches`, { status: 422, body: `bad ${TOKEN}` });
     on(`GET ${R}/pulls/3`, { status: 401, body: TOKEN_B64 });

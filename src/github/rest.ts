@@ -11,12 +11,13 @@ const run = promisify(execFile);
 export const OWNER = "kartikangiras";
 export const REPO = "typeorm";
 export const BASE_BRANCH = "master";
-const GITHUB_API = "https://api.github.com";
-const SONARCLOUD = "https://sonarcloud.io";
+export const GITHUB_API = "https://api.github.com";
+export const SONARCLOUD = "https://sonarcloud.io";
 const SONAR_PROJECT = "kartikangiras_typeorm";
 const SONAR_ORGANIZATION = "kartikangiras";
 const GATE_CHECK = "sonarqube"; // workflow pit-crew-gate, job sonarqube
 const MAX_PAGES = 100;
+const MAX_DISPATCHES = 3;
 
 export interface RestOptions {
   /** Default: the GITHUB_TOKEN environment variable. Never logged, never in an error message. */
@@ -36,6 +37,8 @@ export interface RestOptions {
   maxAttempts?: number;
   /** The most time all waits for one request may add up to. Default 2 minutes. */
   maxWaitMs?: number;
+  /** After a dispatch that failed without an answer, how long to wait before looking for its run. Default 15 seconds. */
+  dispatchCheckMs?: number;
 }
 
 // The fields of GitHub's JSON that are read.
@@ -47,7 +50,7 @@ interface RawRun {
   status: string;
   conclusion: string | null;
 }
-interface RawJob {
+export interface RawJob {
   name: string;
   created_at: string;
   started_at?: string | null;
@@ -55,6 +58,18 @@ interface RawJob {
   conclusion?: string | null;
   steps?: { name: string; conclusion: string | null }[];
 }
+/** A job as GitHub's jobs API lists it, as the crew reads it. Also used to read saved runs, so the two never differ. */
+export function toJobInfo(job: RawJob): JobInfo {
+  return {
+    name: job.name,
+    createdAt: job.created_at,
+    startedAt: job.started_at ?? null,
+    completedAt: job.completed_at ?? null,
+    conclusion: job.conclusion ?? null,
+    failedStep: (job.steps ?? []).find((step) => step.conclusion === "failure")?.name ?? null,
+  };
+}
+
 interface RawArtifact {
   id: number;
   name: string;
@@ -83,6 +98,9 @@ interface RawIssue {
   line?: number;
 }
 
+/** A request that may have been carried out although we got no answer (a 5xx or a reset). Repeating it blindly could do it twice. */
+class UncertainRequestError extends Error {}
+
 class HttpError extends Error {
   readonly status: number;
   constructor(status: number, message: string) {
@@ -95,7 +113,8 @@ function loopback(url: URL): boolean {
   return url.protocol === "http:" && (url.hostname === "127.0.0.1" || url.hostname === "localhost");
 }
 
-function checkBase(name: string, value: string, official: string): string {
+/** The origin of `value`, if it is the official one or a loopback address (a test server); the token goes there. */
+export function checkBase(name: string, value: string, official: string): string {
   const url = new URL(value);
   if (url.origin !== official && !loopback(url)) throw new Error(`${name} must be ${official} or a loopback address, not ${url.origin}`);
   return url.origin;
@@ -114,6 +133,7 @@ export class GitHubRest implements GitHubPort {
   private readonly listEveryMs: number;
   private readonly maxAttempts: number;
   private readonly maxWaitMs: number;
+  private readonly dispatchCheckMs: number;
   private readonly repoPath = `/repos/${OWNER}/${REPO}`;
   private runs = new Map<number, RunInfo>();
   private listedAt: number | null = null;
@@ -134,6 +154,7 @@ export class GitHubRest implements GitHubPort {
     this.listEveryMs = options.listEveryMs ?? 30_000;
     this.maxAttempts = options.maxAttempts ?? 5;
     this.maxWaitMs = options.maxWaitMs ?? 120_000;
+    this.dispatchCheckMs = options.dispatchCheckMs ?? 15_000;
   }
 
   private redact(text: string): string {
@@ -160,8 +181,10 @@ export class GitHubRest implements GitHubPort {
   /**
    * One request, with retries: 5xx and network errors back off (1 s, 2 s, 4 s, …); 403 and 429 wait as long as
    * Retry-After or x-ratelimit-reset says. Attempts and the total wait are capped. Returns any other response as it is.
+   * With `safeToRepeat` false, a 5xx or a network error is not retried but thrown as an UncertainRequestError: GitHub may
+   * have done the work already. A rate limit is still waited out, because the request was refused.
    */
-  private async send(method: string, target: string, body?: unknown, auth = true): Promise<Response> {
+  private async send(method: string, target: string, body?: unknown, auth = true, safeToRepeat = true): Promise<Response> {
     const url = target.startsWith("http") ? target : `${this.api}${target}`;
     const shown = this.redact(new URL(url).pathname);
     let waited = 0;
@@ -198,6 +221,7 @@ export class GitHubRest implements GitHubPort {
         }
         await res.arrayBuffer().catch(() => undefined); // free the connection
       }
+      if (!safeToRepeat && (res === undefined || res.status >= 500)) throw new UncertainRequestError(`${method} ${shown} got no usable answer: ${problem}`);
       if (attempt >= this.maxAttempts || waited + delay > this.maxWaitMs) {
         throw new Error(`${method} ${shown} failed after ${attempt} attempt(s): ${problem}${res && res.status < 500 ? `; asked to wait ${Math.ceil(delay / 1000)}s` : ""}`);
       }
@@ -255,13 +279,20 @@ export class GitHubRest implements GitHubPort {
     };
   }
 
-  /** One list request every `listEveryMs`, shared by everyone who asks in between. */
-  private async refreshRuns(): Promise<void> {
-    if (this.listing) return this.listing;
-    if (this.listedAt !== null && this.now() - this.listedAt < this.listEveryMs) return;
+  /**
+   * One list request every `listEveryMs`, shared by everyone who asks in between. Only the runs of tests.yml are listed:
+   * every labelled run comes from it, and other workflows' runs must not push an experiment's runs out of the latest 100.
+   * `fresh` skips the wait; only a failed dispatch asks for it.
+   */
+  private async refreshRuns(fresh = false): Promise<void> {
+    if (this.listing) {
+      await this.listing;
+      if (!fresh) return;
+    }
+    if (!fresh && this.listedAt !== null && this.now() - this.listedAt < this.listEveryMs) return;
     this.listing = (async () => {
       try {
-        const body = await this.json<{ workflow_runs: RawRun[] }>("GET", `${this.repoPath}/actions/runs?per_page=100`);
+        const body = await this.json<{ workflow_runs: RawRun[] }>("GET", `${this.repoPath}/actions/workflows/tests.yml/runs?per_page=100`);
         for (const raw of body.workflow_runs) this.runs.set(raw.id, this.toRun(raw));
         this.listedAt = this.now();
       } finally {
@@ -271,11 +302,15 @@ export class GitHubRest implements GitHubPort {
     return this.listing;
   }
 
-  async findRunByLabel(label: string): Promise<RunInfo | null> {
-    await this.refreshRuns();
+  private newestWithLabel(label: string): RunInfo | null {
     let found: RunInfo | null = null;
     for (const info of this.runs.values()) if (info.label === label && (found === null || info.id > found.id)) found = info;
     return found;
+  }
+
+  async findRunByLabel(label: string): Promise<RunInfo | null> {
+    await this.refreshRuns();
+    return this.newestWithLabel(label);
   }
 
   async getRun(id: number): Promise<RunInfo> {
@@ -289,22 +324,37 @@ export class GitHubRest implements GitHubPort {
     return info;
   }
 
+  /**
+   * Starts a run. A 5xx or a reset may come after GitHub created the run, and two runs with one label would compete for
+   * machines and skew the timing, so a dispatch is never repeated blindly: after one that failed this way we wait
+   * `dispatchCheckMs` (15 s), read a fresh list, and dispatch again only if no run has the label (up to 3 dispatches).
+   * Another failure, such as a 422, is final at once.
+   *
+   * The Timekeeper adds to this on a restart: it writes `dispatch:<label>` before it calls us, so a process that is killed
+   * and started again looks for the label first and dispatches again only when the intent is older than `visibleWithinMs`
+   * (3 minutes in the real config) and still no run has the label. Two checks, one rule: look for the label before you dispatch.
+   */
   async dispatch(request: { ref: string; only: string; label: string }): Promise<void> {
-    const res = await this.send("POST", `${this.repoPath}/actions/workflows/tests.yml/dispatches`, { ref: request.ref, inputs: { only: request.only, label: request.label } });
-    if (!res.ok) await this.fail("POST", res, `${this.repoPath}/actions/workflows/tests.yml/dispatches`);
-    await res.arrayBuffer().catch(() => undefined);
+    const path = `${this.repoPath}/actions/workflows/tests.yml/dispatches`;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const res = await this.send("POST", path, { ref: request.ref, inputs: { only: request.only, label: request.label } }, true, false);
+        if (!res.ok) await this.fail("POST", res, path);
+        await res.arrayBuffer().catch(() => undefined);
+        return;
+      } catch (error) {
+        if (!(error instanceof UncertainRequestError)) throw error;
+        if (attempt >= MAX_DISPATCHES) throw new Error(`${error.message}; dispatched ${attempt} times and no run has the label ${request.label}`);
+        await this.sleep(this.dispatchCheckMs);
+        await this.refreshRuns(true);
+        if (this.newestWithLabel(request.label) !== null) return; // it did start
+      }
+    }
   }
 
   async listJobs(runId: number): Promise<JobInfo[]> {
     const jobs = await this.pages<RawJob>(`${this.repoPath}/actions/runs/${runId}/jobs?per_page=100&filter=latest`, "jobs");
-    return jobs.map((job) => ({
-      name: job.name,
-      createdAt: job.created_at,
-      startedAt: job.started_at ?? null,
-      completedAt: job.completed_at ?? null,
-      conclusion: job.conclusion ?? null,
-      failedStep: (job.steps ?? []).find((step) => step.conclusion === "failure")?.name ?? null,
-    }));
+    return jobs.map(toJobInfo);
   }
 
   private async liveArtifacts(runId: number): Promise<RawArtifact[]> {
