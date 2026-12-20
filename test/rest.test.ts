@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { crc32 } from "node:zlib";
 import { afterEach, beforeAll, afterAll, describe, expect, it, vi } from "vitest";
-import { GitHubRest, nextLink, type RestOptions } from "../src/github/rest.ts";
+import { GitHubRest, nextLink, permissionFor, type RestOptions } from "../src/github/rest.ts";
 
 const TOKEN = "ghp_SECRETtoken0123456789abcdef";
 const TOKEN_B64 = Buffer.from(`x-access-token:${TOKEN}`).toString("base64");
@@ -389,6 +389,50 @@ describe("pull requests", () => {
   });
 });
 
+describe("Actions disabled on the fork", () => {
+  const post = `POST ${R}/actions/workflows/tests.yml/dispatches`;
+  const disabled = { status: 422, json: { message: "Actions has been disabled for this repository." } };
+  it("says so on a dispatch, and does not retry or look for a run", async () => {
+    on(post, disabled);
+    const error = (await client().dispatch({ ref: "r", only: "o", label: "l" }).catch((e: Error) => e)) as Error;
+    expect(error.message).toBe("GitHub Actions is disabled for kartikangiras/typeorm (GitHub's answer: {\"message\":\"Actions has been disabled for this repository.\"}); no run can start until it is enabled again.");
+    expect(seen).toHaveLength(1);
+    expect(sleeps).toEqual([]);
+    expect(error.message).not.toContain(TOKEN);
+  });
+  it("keeps a plain 422 as the old error", async () => {
+    on(post, { status: 422, json: { message: "No ref found for: x" } });
+    await expect(client().dispatch({ ref: "x", only: "o", label: "l" })).rejects.toThrow(/answered 422: .*No ref found/);
+  });
+});
+
+describe("a gate that never started", () => {
+  const pull = (age: number) => rawPull(5, { created_at: new Date(now - age).toISOString() });
+  const suites = `GET ${R}/commits/sha-5/check-suites`;
+  const setup = (age: number, checkSuites: object[]) => {
+    on(`GET ${R}/pulls/5`, { json: pull(age) });
+    on(`GET ${R}/commits/sha-5/check-runs`, { json: { check_runs: [] } });
+    on(suites, { json: { total_count: checkSuites.length, check_suites: checkSuites } });
+  };
+  it("adds a notice for an old pull request whose head has no GitHub Actions suite, but stays pending", async () => {
+    setup(11 * 60_000, [{ app: { slug: "sonarqubecloud" } }, { app: null }]);
+    const gate = await client().getGate(5);
+    expect(gate.state).toBe("pending");
+    expect(gate.findings).toEqual([]);
+    expect(gate.notice).toMatch(/gate has not started.*#5.*older than 10 minutes.*GitHub Actions may be disabled for kartikangiras\/typeorm/);
+  });
+  it("has no notice when a GitHub Actions suite exists, when the pull request is young, or when the date is missing", async () => {
+    setup(11 * 60_000, [{ app: { slug: "github-actions" } }]);
+    expect((await client().getGate(5)).notice).toBeUndefined();
+    seen = [];
+    setup(9 * 60_000, []);
+    expect((await client().getGate(5)).notice).toBeUndefined();
+    expect(count(suites)).toBe(0); // not even asked
+    on(`GET ${R}/pulls/5`, { json: rawPull(5) });
+    expect((await client().getGate(5)).notice).toBeUndefined();
+  });
+});
+
 describe("the gate", () => {
   const check = (id: number, extra: object = {}) => ({ id, name: "sonarqube", status: "completed", conclusion: "success", ...extra });
   const checks = (sha: string, runs: object[]) => on(`GET ${R}/commits/${sha}/check-runs`, { json: { total_count: runs.length, check_runs: runs } });
@@ -503,6 +547,21 @@ describe("retries and rate limits", () => {
     on(list, { status: 403, json: { message: "Resource not accessible by personal access token" } });
     await expect(client().getRun(1)).rejects.toThrow(/answered 403: .*not accessible/);
     expect(count(list)).toBe(1);
+  });
+  it("says which token permission a call needs when GitHub answers 403 Resource not accessible", async () => {
+    const denied = { status: 403, json: { message: "Resource not accessible by personal access token" } };
+    on(`POST ${R}/pulls`, denied);
+    on(`POST ${R}/actions/workflows/tests.yml/dispatches`, denied);
+    on(`GET ${R}/actions/runs/1/jobs`, denied);
+    on(`GET ${R}/contents`, denied);
+    const gh = client();
+    await expect(gh.createPullRequest({ head: "h", base: "master", title: "t", body: "b" })).rejects.toThrow(/answered 403: .*\nThis is the token's settings: it lacks Pull requests: write\./);
+    await expect(gh.dispatch({ ref: "r", only: "o", label: "l" })).rejects.toThrow("it lacks Actions: write.");
+    await expect(gh.listJobs(1)).rejects.toThrow("it lacks Actions: read.");
+    expect(permissionFor("PUT", `${R}/git/refs`)).toBe("Contents: write");
+    expect(permissionFor("GET", `${R}/commits/x/check-runs`)).toBe("Checks: read");
+    const message = await gh.createPullRequest({ head: "h", base: "master", title: "t", body: "b" }).catch((e: Error) => e.message);
+    expect(message).not.toContain(TOKEN);
   });
   it("refuses to wait longer than the cap, and says how long it was asked to", async () => {
     on(list, { status: 429, headers: { "retry-after": "600" } });
