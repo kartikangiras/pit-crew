@@ -12,6 +12,8 @@ export interface ChildArgs {
   stateDir: string;
   script: string;
   delayMs: number;
+  /** The session works until this file exists: a test decides when it ends, with no timer to race. */
+  holdFile?: string;
 }
 
 interface ScriptOutcome {
@@ -43,6 +45,7 @@ export async function runFakeTirionChild(args: ChildArgs, root: string): Promise
   writeJsonAtomic(sessionFile, { sessionId: args.sessionId, startedBy: process.pid });
 
   await new Promise((resolve) => setTimeout(resolve, args.delayMs));
+  while (args.holdFile !== undefined && !existsSync(args.holdFile)) await new Promise((resolve) => setTimeout(resolve, 5));
   const script = (await import(pathToFileURL(args.script).href)) as {
     edit(prompt: string, cwd: string, sessionId: string): Promise<ScriptOutcome | void>;
   };

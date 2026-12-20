@@ -233,3 +233,162 @@ describe("kill the crew at a random moment and start it again", () => {
     });
   }
 });
+
+// The overnight loop and the end-of-night step: kill the crew at any moment of a whole night and run the same command again.
+const NIGHT_CHILD = join(dirname(fileURLToPath(import.meta.url)), "../src/fakes/night-child.ts");
+const FIRST = "exp-20261216-010000";
+const SECOND = "exp-20261216-010001";
+
+function nightCrew(root: string, options: { delayMs?: number; env?: Record<string, string> } = {}): Promise<Exit> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [NIGHT_CHILD, root, "{}", String(options.delayMs ?? 0)], { env: { ...process.env, ...options.env } });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => (stdout += d));
+    child.stderr.on("data", (d) => (stderr += d));
+    child.once("exit", (code, signal) => resolve({ code, signal, stdout, stderr }));
+  });
+}
+
+interface NightSnapshot {
+  events: string[];
+  sessions: SessionEvent[];
+  records: Record<string, { verdict?: string; merged?: boolean; pr?: number }>;
+  costUsd: number;
+  branches: string[];
+  commitsBySession: Record<string, number>;
+  final: unknown;
+  morning: string;
+  state: { done?: boolean; endsAt: string; startedAt: string; stopReason?: string; experiments: { id: string }[] };
+  log: string[];
+}
+
+function normalizeFinal(final: { runs: { url: string; id: number }[] } | null): unknown {
+  if (final === null) return null;
+  const copy = structuredClone(final) as Record<string, unknown> & { runs: Record<string, unknown>[] };
+  delete copy.ranAt; // the moment it was written moves with the fake clock
+  for (const run of copy.runs) {
+    delete run.url;
+    delete run.id;
+  }
+  return copy;
+}
+
+async function nightSnapshot(root: string): Promise<NightSnapshot> {
+  const gh = readJson<{ events: string[] }>(join(root, "github.json"))!;
+  const night = join(root, "runs", "2026-12-16");
+  const remote = join(root, "remote.git");
+  const sessions = readJsonLines<SessionEvent>(join(root, "tirion-state", "sessions.jsonl"));
+  const branches = (await git(remote, ["for-each-ref", "--format=%(refname:short)", "refs/heads"])).split("\n").filter(Boolean).sort();
+  const commitsBySession: Record<string, number> = {};
+  for (const id of new Set(sessions.map((s) => s.sessionId))) {
+    commitsBySession[id] = (await git(remote, ["log", "--all", `--grep=Tirion-Session: ${id}$`, "--format=%H"])).split("\n").filter(Boolean).length;
+  }
+  const records: NightSnapshot["records"] = {};
+  for (const id of [FIRST, SECOND]) {
+    const record = readJson<ExperimentRecord>(join(night, "experiments", `${id}.json`));
+    if (record) records[id] = { verdict: record.verdict, merged: record.merged, pr: record.change?.pr.number };
+  }
+  const cost = readJson<Record<string, { usd: number }>>(join(night, "cost.json")) ?? {};
+  const state = readJson<NightSnapshot["state"]>(join(night, "night.json"))!;
+  return {
+    events: gh.events,
+    sessions,
+    records,
+    costUsd: Object.values(cost).reduce((sum, c) => sum + c.usd, 0),
+    branches,
+    commitsBySession,
+    // GitHub numbers parallel runs in the order the dispatches arrive, which differs from one process to the next: compare without the numbers.
+    final: normalizeFinal(readJson<{ runs: { url: string; id: number }[] }>(join(night, "final.json"))),
+    morning: readFileSync(join(night, "morning.md"), "utf8").replace(/runs\/\d+/g, "runs/N"),
+    state,
+    log: readJsonLines<{ experiment: string; step: string }>(join(night, "log.jsonl")).filter((e) => e.experiment === "night").map((e) => e.step),
+  };
+}
+
+/** Whatever was killed, afterwards nothing ran twice and the night ends as a clean night does. */
+function expectSameNight(actual: NightSnapshot, clean: NightSnapshot, at: string): void {
+  const duplicated = actual.events.filter((e, i) => actual.events.indexOf(e) !== i);
+  expect(duplicated, `${at}: started twice`).toEqual([]); // no run, pull request or merge twice, the end-of-night runs included
+  expect([...actual.events].sort(), at).toEqual([...clean.events].sort());
+  const starts = (s: NightSnapshot) => s.sessions.filter((e) => e.type === "start").map((e) => e.sessionId).sort();
+  expect(starts(actual), at).toEqual(starts(clean));
+  expect(actual.sessions.filter((e) => e.type === "finish").map((e) => e.sessionId).sort(), at).toEqual(clean.sessions.filter((e) => e.type === "finish").map((e) => e.sessionId).sort());
+  expect(actual.branches, at).toEqual(clean.branches);
+  expect(actual.commitsBySession, at).toEqual(clean.commitsBySession);
+  for (const count of Object.values(actual.commitsBySession)) expect(count).toBe(1);
+  expect(actual.records, at).toEqual(clean.records);
+  expect(actual.costUsd, at).toBeCloseTo(clean.costUsd);
+  expect(actual.final, at).toEqual(clean.final);
+  expect(actual.morning, at).toBe(clean.morning);
+  expect(actual.state, at).toEqual(clean.state); // the same end time, the same experiments, done
+}
+
+async function cleanNight(delayMs = 0): Promise<{ snapshot: NightSnapshot; points: string[] }> {
+  const root = freshRoot();
+  const pointsFile = join(root, "points.txt");
+  const exit = await nightCrew(root, { delayMs, env: { PITCREW_POINTS: pointsFile } });
+  expect(exit.stderr.replace(/.*(Warning|trace-warnings).*\n?/g, "")).toBe("");
+  expect(exit.code, exit.stdout).toBe(0);
+  return { snapshot: await nightSnapshot(root), points: readFileSync(pointsFile, "utf8").split("\n").filter(Boolean) };
+}
+
+describe("kill the overnight crew at a random moment of the night and start the same command again", () => {
+  it("a clean night keeps one experiment, ends with a comparison of master and writes the morning report", async () => {
+    const clean = await cleanNight();
+    expect(clean.snapshot.records).toEqual({ [FIRST]: { verdict: "KEPT", merged: true, pr: 1 }, [SECOND]: { verdict: "THROWN_OUT" } });
+    expect(clean.snapshot.state).toMatchObject({ done: true, stopReason: "the Analyst has no more ideas" });
+    expect(clean.snapshot.final).toMatchObject({ skipped: false, keep: true });
+    expect(clean.snapshot.events.filter((e) => e.startsWith("dispatch:night-2026-12-16/final-"))).toHaveLength(3);
+    expect(clean.snapshot.morning).toContain("Stage time: 12m27s before");
+    for (const point of ["night/loop", "night/final/start", "night/final/end", "night/report/start", "night/report/end", "night/done", "final/dispatch#1/before", "final/dispatch#3/after", "next/pick/start", "next/record/end"]) {
+      expect(clean.points, point).toContain(point);
+    }
+  });
+
+  it("after a kill at any moment, the same command carries on with nothing run twice", async () => {
+    const clean = await cleanNight();
+    // Every moment of the loop, the end-of-night step and the second experiment; the first experiment's step edges and
+    // the calls that change the outside world (the existing tests above cover each of those in detail).
+    const points = killPoints(clean.points).filter((point) => /^(night|final|next)\//.test(point) || /^(pick|change|gate|time|inspect|confirm|merge|record)\/(start|end)$/.test(point) || /^(change\/commitAndPush#1\/after|change\/createPullRequest#1\/before|merge\/mergePullRequest#1\/after)$/.test(point));
+    expect(points.length).toBeGreaterThan(30);
+    await inBatches(points, 4, async (point) => {
+      const root = freshRoot();
+      const first = await nightCrew(root, { env: { PITCREW_KILL: point } });
+      expect(first.signal, `${point} should have killed the first process`).toBe("SIGKILL");
+      const second = await nightCrew(root);
+      expect(second.code, `${point}: restart failed: ${second.stdout.slice(-400)} ${second.stderr.slice(-400)}`).toBe(0);
+      expectSameNight(await nightSnapshot(root), clean.snapshot, point);
+    });
+  });
+
+  it("survives being killed in the loop, then in the end-of-night step, then in the report", async () => {
+    const clean = await cleanNight();
+    for (const chain of [
+      ["night/loop", "final/dispatch#2/before", "night/report/start"],
+      ["next/pick/start", "final/dispatch#1/after", "night/report/end"],
+      ["merge/mergePullRequest#1/after", "night/final/end", "night/done"],
+    ]) {
+      const root = freshRoot();
+      for (const point of chain) expect((await nightCrew(root, { env: { PITCREW_KILL: point } })).signal, chain.join(" then ")).toBe("SIGKILL");
+      const last = await nightCrew(root);
+      expect(last.code, last.stdout).toBe(0);
+      expectSameNight(await nightSnapshot(root), clean.snapshot, chain.join(" then "));
+    }
+  });
+
+  for (const session of [`${FIRST}-change`, `${FIRST}-plant`]) {
+    it(`Tirion outlives us: killed while ${session} runs, the same command waits for the same session`, async () => {
+      const delayMs = 1500;
+      const clean = await cleanNight(delayMs);
+      const root = freshRoot();
+      expect((await nightCrew(root, { delayMs, env: { PITCREW_KILL: `tirion-running:${session}` } })).signal).toBe("SIGKILL");
+      expect(existsSync(join(root, "tirion-state", "locks", `${session}.pid`)), "Tirion is still working").toBe(true);
+      const second = await nightCrew(root, { delayMs });
+      expect(second.code, second.stderr.slice(-400)).toBe(0);
+      const after = await nightSnapshot(root);
+      expectSameNight(after, clean.snapshot, session);
+      expect(after.sessions.filter((s) => s.sessionId === session).map((s) => s.type)).toEqual(["start", "finish"]);
+    });
+  }
+});
