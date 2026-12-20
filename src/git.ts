@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
+import { resolve as resolvePath } from "node:path";
 import { promisify } from "node:util";
 import type { CheckoutPort } from "./types.ts";
 import { redactSecrets } from "./util.ts";
@@ -51,7 +52,7 @@ export class GitCheckout implements CheckoutPort {
 
   /** `token` is for the push to GitHub only. Without one, pushes work as before (the fake tests push to local bare repositories). */
   constructor(path: string, token?: string) {
-    this.path = path;
+    this.path = resolvePath(path); // dir() goes to other processes as their working directory
     this.token = token;
   }
 

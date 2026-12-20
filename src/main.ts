@@ -1,8 +1,8 @@
 import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { parseEnv } from "node:util";
 import { Analyst, InspectorAgent, modelFromEnv } from "./agents.ts";
-import { modelKeyNames, runCheck, secretsOf, type Io } from "./check.ts";
+import { modelKeyNames, runCheck, type Io } from "./check.ts";
 import { FORK_DIR, budgetFrom, realConfig } from "./config.ts";
 import { Experiment, type ExperimentDeps } from "./experiment.ts";
 import { GitHubRest } from "./github/rest.ts";
@@ -11,7 +11,7 @@ import { Mechanic } from "./mechanic.ts";
 import { CostLedger, EventLog, ExperimentStore, RunDir } from "./store.ts";
 import { Timekeeper } from "./timekeeper/timekeeper.ts";
 import { RealTirion } from "./tirion-launcher.ts";
-import { readJson, redactSecrets } from "./util.ts";
+import { readJson, redactSecrets, secretsOf } from "./util.ts";
 import { runExperiment } from "./workflow.ts";
 
 export const USAGE = `usage: pnpm run crew -- --check
@@ -115,7 +115,7 @@ export function realDeps(options: RealOptions): DepsFactory {
     const model = modelFromEnv(env);
     const keys = modelKeyNames(model.id);
     if (!keys.some((name) => env[name]?.trim())) throw new Error(`${keys.join(" or ")} is not set (the model's key)`);
-    const forkDir = options.forkDir ?? FORK_DIR;
+    const forkDir = resolve(options.forkDir ?? FORK_DIR); // other processes get it as their working directory
     if (!hasGit(forkDir)) throw new Error(`${forkDir} is not a git checkout of the fork`);
     const config = realConfig(env, { runsRoot, ...(idea === undefined ? {} : { idea }) });
     const store = new ExperimentStore(runDir);
@@ -125,7 +125,7 @@ export function realDeps(options: RealOptions): DepsFactory {
       checkout: new GitCheckout(forkDir, token),
       // Tirion's result files go in runs/<date>/tirion, which git ignores. Tirion gets no GITHUB_TOKEN.
       // TIRION_BIN may come from either; Tirion's environment is this process's own, as when it is run by hand.
-      mechanic: new Mechanic(new RealTirion({ bin: env.TIRION_BIN?.trim() || undefined, env: options.processEnv ?? process.env }), { resultsDir: runDir.tirionDir(), pollMs: 15_000 }),
+      mechanic: new Mechanic(new RealTirion({ bin: env.TIRION_BIN?.trim() || undefined, env: options.processEnv ?? process.env, secrets: secretsOf(env) }), { resultsDir: runDir.tirionDir(), pollMs: 15_000 }),
       timekeeper: new Timekeeper(gh, { maxJobs: config.maxJobs, intents: store.runIntents(), pollMs: 15_000, visibleWithinMs: 180_000 }),
       analyst: new Analyst(model),
       inspector: new InspectorAgent(model),
@@ -152,11 +152,13 @@ export interface OnceOptions {
  * moment leaves something for the next start to find.
  */
 export async function runOnce(options: OnceOptions): Promise<ExperimentRecordSummary> {
-  const found = findUnfinished(options.runsRoot);
+  // Absolute, once: result files and folders go to other processes, which run in other directories.
+  const runsRoot = resolve(options.runsRoot);
+  const found = findUnfinished(runsRoot);
   const now = options.now();
   const date = found?.date ?? dateOf(now);
   const id = found?.id ?? newId(now);
-  const deps = await options.build({ runDir: new RunDir(join(options.runsRoot, date)), runsRoot: options.runsRoot, ...(options.idea === undefined ? {} : { idea: options.idea }) });
+  const deps = await options.build({ runDir: new RunDir(join(runsRoot, date)), runsRoot, ...(options.idea === undefined ? {} : { idea: options.idea }) });
   if (!found) deps.store.update(id, () => {});
   options.io.out(found ? `finishing the unfinished experiment ${id} (begun on ${date})` : `starting experiment ${id} (runs/${date})`);
   const record = await runExperiment(new Experiment(deps), deps.runDir, id, () => deps.store.load(id));
@@ -213,14 +215,14 @@ export async function main(argv: readonly string[], options: MainOptions = {}): 
   const env = withEnvFile(ownEnv, options.envFile === undefined ? ".env" : options.envFile);
   const secrets = secretsOf(env);
   if (args.mode === "check") {
-    return runCheck({ env, processEnv: ownEnv, io, forkDir: options.forkDir, fetch: options.fetch, apiBase: options.apiBase, sonarBase: options.sonarBase });
+    return runCheck({ env, processEnv: ownEnv, io, forkDir: resolve(options.forkDir ?? FORK_DIR), fetch: options.fetch, apiBase: options.apiBase, sonarBase: options.sonarBase });
   }
   try {
     const summary = await runOnce({
-      runsRoot: options.runsRoot ?? "runs",
+      runsRoot: resolve(options.runsRoot ?? "runs"),
       now: options.now ?? (() => new Date()),
       io,
-      build: options.build ?? realDeps({ env, processEnv: ownEnv, forkDir: options.forkDir, apiBase: options.apiBase, sonarBase: options.sonarBase }),
+      build: options.build ?? realDeps({ env, processEnv: ownEnv, forkDir: resolve(options.forkDir ?? FORK_DIR), apiBase: options.apiBase, sonarBase: options.sonarBase }),
       ...(args.idea === undefined ? {} : { idea: args.idea }),
     });
     io.out(redactSecrets(`${summary.id}: ${summary.verdict}${summary.reason ? ` - ${summary.reason}` : ""}`, secrets));

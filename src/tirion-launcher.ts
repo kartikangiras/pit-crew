@@ -1,5 +1,8 @@
 import { spawn } from "node:child_process";
+import { existsSync, statSync } from "node:fs";
+import { resolve as resolvePath } from "node:path";
 import type { TirionExit, TirionLaunch, TirionLauncher } from "./mechanic.ts";
+import { redactSecrets, secretsOf } from "./util.ts";
 
 /** Tirion's own limit for one session, in seconds (`--timeout`). */
 export const TIRION_TIMEOUT_SECONDS = 1800;
@@ -19,6 +22,8 @@ export interface TirionLauncherOptions {
    * timeout and exits 143; this only catches a process that hangs afterwards. Default 2 minutes.
    */
   graceMs?: number;
+  /** Values to blank out of what Tirion said, besides the keys in its own environment. */
+  secrets?: string[];
 }
 
 /** The environment Tirion gets: ours, without the GitHub token. */
@@ -68,11 +73,19 @@ export class RealTirion implements TirionLauncher {
     const env = this.options.env ?? process.env;
     const seconds = this.options.timeoutSeconds ?? TIRION_TIMEOUT_SECONDS;
     const bin = this.options.bin ?? env.TIRION_BIN ?? "tirion";
+    // Tirion runs in another directory and resolves a relative path from there, so it gets absolute ones, resolved here.
+    const cwd = resolvePath(launch.cwd);
+    const resultFile = resolvePath(launch.resultFile);
+    const secrets = [...secretsOf(env), ...(this.options.secrets ?? [])];
+    const say = (text: string) => redactSecrets(text, secrets);
+    if (!existsSync(cwd) || !statSync(cwd).isDirectory()) {
+      return Promise.resolve({ exitCode: 1, stdout: "", stderr: `the checkout ${cwd} does not exist` });
+    }
     return new Promise((resolve) => {
       let stdout = "";
       let stderr = "";
       let stopped = false;
-      const child = spawn(bin, tirionArgs(launch, seconds), { cwd: launch.cwd, env: tirionEnv(env), stdio: ["ignore", "pipe", "pipe"] });
+      const child = spawn(bin, tirionArgs({ ...launch, resultFile }, seconds), { cwd, env: tirionEnv(env), stdio: ["ignore", "pipe", "pipe"] });
       const watchdog = setTimeout(() => {
         stopped = true;
         child.kill("SIGTERM");
@@ -81,12 +94,12 @@ export class RealTirion implements TirionLauncher {
       child.stderr.on("data", (chunk: Buffer) => (stderr = tail(stderr + chunk.toString("utf8"))));
       child.once("error", (error) => {
         clearTimeout(watchdog);
-        resolve({ exitCode: 1, stdout, stderr: `could not start ${bin}: ${error.message}` });
+        resolve({ exitCode: 1, stdout: say(stdout), stderr: say(`could not start ${bin}: ${error.message}`) });
       });
       child.once("close", (code, signal) => {
         clearTimeout(watchdog);
         // Stopped by a signal (ours after the time ran out, or someone else's): the same as Tirion's own timeout.
-        resolve({ exitCode: code ?? (stopped || signal !== null ? 143 : 1), stdout, stderr });
+        resolve({ exitCode: code ?? (stopped || signal !== null ? 143 : 1), stdout: say(stdout), stderr: say(stderr) });
       });
     });
   }

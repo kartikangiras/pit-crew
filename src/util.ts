@@ -37,6 +37,13 @@ export function childPaths(args: { sessionId: string; stateDir: string; resultFi
   };
 }
 
+/** The values that must never be printed: the GitHub token and every key, token, secret or password in the environment. */
+export function secretsOf(env: NodeJS.ProcessEnv): string[] {
+  return Object.entries(env)
+    .filter(([name, value]) => value && (name === "GITHUB_TOKEN" || name === "GH_TOKEN" || /(_API_KEY|_AUTH_TOKEN|_SECRET|_PASSWORD)$/.test(name)))
+    .map(([, value]) => value as string);
+}
+
 /** Replace every secret in `text` by `[redacted]`, so an error message or a log line never carries one. */
 export function redactSecrets(text: string, secrets: readonly (string | undefined)[]): string {
   let out = text;

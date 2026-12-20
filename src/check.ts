@@ -5,7 +5,7 @@ import { FORK_DIR, FORK_URL, budgetFrom, maxJobsFrom } from "./config.ts";
 import { GITHUB_API, OWNER, REPO, SONARCLOUD, checkBase } from "./github/rest.ts";
 import { git } from "./git.ts";
 import { tirionEnv } from "./tirion-launcher.ts";
-import { redactSecrets } from "./util.ts";
+import { redactSecrets, secretsOf } from "./util.ts";
 
 const run = promisify(execFile);
 
@@ -38,13 +38,6 @@ export function modelKeyNames(model: string): string[] {
   if (vendor === "anthropic") return ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
   if (vendor === "google" || vendor === "gemini") return ["GEMINI_API_KEY", "GOOGLE_API_KEY"];
   return [`${vendor.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_API_KEY`];
-}
-
-/** The values that must never be printed: the token and every key in the environment. */
-export function secretsOf(env: NodeJS.ProcessEnv): string[] {
-  return Object.entries(env)
-    .filter(([name, value]) => value && (name === "GITHUB_TOKEN" || name === "GH_TOKEN" || /(_API_KEY|_AUTH_TOKEN|_SECRET|_PASSWORD)$/.test(name)))
-    .map(([, value]) => value as string);
 }
 
 async function program(bin: string, args: string[], env: NodeJS.ProcessEnv): Promise<{ code: number; text: string }> {
