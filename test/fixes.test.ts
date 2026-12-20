@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { functionModel } from "@future-agi/omega-core/testing";
 import { afterEach, describe, expect, it } from "vitest";
@@ -12,7 +13,7 @@ import { MIN_USABLE, failedInTests, judgeRound, runsPerSide, type Sample } from 
 import { applyModifications, estimateChange, simulateStage } from "../src/timekeeper/calculator.ts";
 import { partOfArtifact, partOfJob, targetFor } from "../src/targets.ts";
 import { runExperiment } from "../src/workflow.ts";
-import { formatDuration } from "../src/util.ts";
+import { formatDuration, readJson } from "../src/util.ts";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -112,15 +113,24 @@ describe("2. Tirion's result file", () => {
     expect(await h.mechanic.run({ sessionId: "shape-deny", prompt: "x", cwd: h.deps.checkout.dir() })).toMatchObject({ ok: false, problem: expect.stringContaining("denied") });
   });
   it("does not take a launch refused for a running session as the answer, and waits for the real result", async () => {
-    const h = await build({ tirionDelayMs: 400 });
+    // No timer decides the order: the session works until the test releases it, and the test waits for the events it needs.
+    const hold = join(tmpdir(), `pitcrew-hold-${process.pid}-${Date.now()}`);
+    const h = await build({ tirionHoldFile: hold });
     const cwd = h.deps.checkout.dir();
-    const [a, b] = await Promise.all([
-      h.mechanic.run({ sessionId: "twice", prompt: "x", cwd }),
-      (async () => {
-        await new Promise((r) => setTimeout(r, 150));
-        return h.mechanic.run({ sessionId: "twice", prompt: "x", cwd });
-      })(),
-    ]);
+    const resultFile = h.mechanic.resultFile("twice");
+    const until = async (what: () => boolean) => {
+      for (let i = 0; i < 4000 && !what(); i++) await new Promise((r) => setTimeout(r, 5));
+      expect(what()).toBe(true);
+    };
+    const first = h.mechanic.run({ sessionId: "twice", prompt: "x", cwd });
+    await until(() => h.tirion.sessionLog().some((e) => e.sessionId === "twice" && e.type === "start")); // it is running, and held
+    const second = h.mechanic.run({ sessionId: "twice", prompt: "x", cwd });
+    // The refused launch wrote its own result file over the path: exit_code 1, "failed". The session is still running.
+    await until(() => readJson<{ exit_code?: number }>(resultFile)?.exit_code === 1);
+    expect(h.tirion.sessionLog().filter((e) => e.sessionId === "twice" && e.type === "finish")).toHaveLength(0);
+    writeFileSync(hold, "go"); // the real result is written now, and both Mechanics see it
+    const [a, b] = await Promise.all([first, second]);
+    rmSync(hold, { force: true });
     expect(a.ok && b.ok).toBe(true);
     expect(h.tirion.sessionLog().filter((e) => e.sessionId === "twice" && e.type !== "finish")).toHaveLength(1);
     expect(a.costMicros).toBe(72_000);

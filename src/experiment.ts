@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { AnalystContext, BugReport, Pitch } from "./agents.ts";
+import type { AnalystContext, BugReport, Pitch, ReportSource } from "./agents.ts";
 import { checkDiff, checkPlantedBug, compareCoverage, compareTests } from "./inspector/checks.ts";
 import { WHOLE_PIPELINE, partOfJob, targetFor, versionOfJob, type Target } from "./targets.ts";
 import type { Mechanic, MechanicOutcome } from "./mechanic.ts";
@@ -47,7 +47,7 @@ export interface ExperimentConfig {
   jobsPerRun: (only: string) => number;
   /** A typical run's jobs, for the Analyst and the calculator. */
   jobTable: () => SimJob[];
-  analystContext: () => Pick<AnalystContext, "backlog" | "history" | "notes">;
+  analystContext: () => Pick<AnalystContext, "backlog" | "history" | "notes" | "tried">;
   /** Median whole-pipeline time of `pit-crew-baseline`. */
   baselineMedianMs: () => number;
   /** Runs of the baseline, for the tests and coverage comparison of a pipeline change. */
@@ -68,6 +68,8 @@ export interface ExperimentDeps {
   log: EventLog;
   runDir: RunDir;
   config: ExperimentConfig;
+  /** Writes the morning report. Only the overnight loop uses it. */
+  reporter?: ReportSource;
   sleep?: (ms: number) => Promise<void>;
 }
 

@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
-import { resolve as resolvePath } from "node:path";
+import { closeSync, existsSync, openSync, readSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import type { TirionExit, TirionLaunch, TirionLauncher } from "./mechanic.ts";
 import { redactSecrets, secretsOf } from "./util.ts";
 
@@ -55,15 +56,38 @@ export function tirionArgs(launch: TirionLaunch, timeoutSeconds = TIRION_TIMEOUT
 }
 
 const KEEP = 64 * 1024;
-const tail = (text: string): string => (text.length > KEEP ? text.slice(-KEEP) : text);
+
+/** The last 64 KB of a file, as text; empty when there is none. */
+function tailOf(file: string): string {
+  try {
+    const size = statSync(file).size;
+    const length = Math.min(size, KEEP);
+    const buffer = Buffer.alloc(length);
+    const fd = openSync(file, "r");
+    try {
+      readSync(fd, buffer, 0, length, size - length);
+    } finally {
+      closeSync(fd);
+    }
+    return buffer.toString("utf8");
+  } catch {
+    return "";
+  }
+}
 
 /**
  * The real Tirion as the Mechanic's worker: `tirion --prompt … --session-id … --resume-existing --result-file …`, started
  * in the Mechanic's checkout. Tirion's exit code is handed on as it is (0 done, 1 failed or refused, 75 connection lost,
  * 143 timeout); the Mechanic decides what each means.
+ *
+ * It survives our own kill -9, the way the fake does: Tirion starts in its own process group (detached), and its stdout and
+ * stderr go to files next to the result file, not to pipes that would break when we die. A restarted crew launches the same
+ * session id again and gets either "runs in another Tirion process" (it is still working: the Mechanic waits) or the
+ * finished result file.
  */
 export class RealTirion implements TirionLauncher {
   private readonly options: TirionLauncherOptions;
+  private launches = 0;
 
   constructor(options: TirionLauncherOptions = {}) {
     this.options = options;
@@ -81,25 +105,40 @@ export class RealTirion implements TirionLauncher {
     if (!existsSync(cwd) || !statSync(cwd).isDirectory()) {
       return Promise.resolve({ exitCode: 1, stdout: "", stderr: `the checkout ${cwd} does not exist` });
     }
+    // One pair of files for each launch: a refused launch must not read what a running session wrote before.
+    this.launches += 1;
+    const stamp = `${Date.now()}-${process.pid}-${this.launches}`;
+    // Next to the result file (the Mechanic's folder always exists); never create that folder here, Tirion decides about it.
+    const base = existsSync(dirname(resultFile)) ? resultFile : join(tmpdir(), basename(resultFile));
+    const outFile = `${base}.${stamp}.stdout`;
+    const errFile = `${base}.${stamp}.stderr`;
+    const outFd = openSync(outFile, "a");
+    const errFd = openSync(errFile, "a");
     return new Promise((resolve) => {
-      let stdout = "";
-      let stderr = "";
       let stopped = false;
-      const child = spawn(bin, tirionArgs({ ...launch, resultFile }, seconds), { cwd, env: tirionEnv(env), stdio: ["ignore", "pipe", "pipe"] });
+      const child = spawn(bin, tirionArgs({ ...launch, resultFile }, seconds), { cwd, env: tirionEnv(env), detached: true, stdio: ["ignore", outFd, errFd] });
+      closeSync(outFd); // the child has its own copies
+      closeSync(errFd);
+      const finish = (exitCode: number, extra = "") => {
+        clearTimeout(watchdog);
+        const out = say(tailOf(outFile));
+        const err = say(`${tailOf(errFile)}${extra}`);
+        rmSync(outFile, { force: true });
+        rmSync(errFile, { force: true });
+        resolve({ exitCode, stdout: out, stderr: err });
+      };
       const watchdog = setTimeout(() => {
         stopped = true;
-        child.kill("SIGTERM");
+        try {
+          process.kill(-child.pid!, "SIGTERM"); // the whole group: Tirion and what it started
+        } catch {
+          child.kill("SIGTERM");
+        }
       }, seconds * 1000 + (this.options.graceMs ?? 120_000));
-      child.stdout.on("data", (chunk: Buffer) => (stdout = tail(stdout + chunk.toString("utf8"))));
-      child.stderr.on("data", (chunk: Buffer) => (stderr = tail(stderr + chunk.toString("utf8"))));
-      child.once("error", (error) => {
-        clearTimeout(watchdog);
-        resolve({ exitCode: 1, stdout: say(stdout), stderr: say(`could not start ${bin}: ${error.message}`) });
-      });
+      child.once("error", (error) => finish(1, `could not start ${bin}: ${error.message}`));
       child.once("close", (code, signal) => {
-        clearTimeout(watchdog);
         // Stopped by a signal (ours after the time ran out, or someone else's): the same as Tirion's own timeout.
-        resolve({ exitCode: code ?? (stopped || signal !== null ? 143 : 1), stdout: say(stdout), stderr: say(stderr) });
+        finish(code ?? (stopped || signal !== null ? 143 : 1));
       });
     });
   }

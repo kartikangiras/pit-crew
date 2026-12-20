@@ -1,41 +1,64 @@
-import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseEnv } from "node:util";
-import { Analyst, InspectorAgent, modelFromEnv } from "./agents.ts";
+import { Analyst, InspectorAgent, Reporter, modelFromEnv } from "./agents.ts";
 import { modelKeyNames, runCheck, type Io } from "./check.ts";
 import { FORK_DIR, budgetFrom, realConfig } from "./config.ts";
-import { Experiment, type ExperimentDeps } from "./experiment.ts";
+import { Experiment } from "./experiment.ts";
 import { GitHubRest } from "./github/rest.ts";
 import { GitCheckout, hasGit } from "./git.ts";
 import { Mechanic } from "./mechanic.ts";
+import { runNight } from "./night.ts";
+import { parseClock } from "./night-state.ts";
+import { dateOf, findUnfinished, newId, type BuildContext, type DepsFactory } from "./runs.ts";
 import { CostLedger, EventLog, ExperimentStore, RunDir } from "./store.ts";
 import { Timekeeper } from "./timekeeper/timekeeper.ts";
 import { RealTirion } from "./tirion-launcher.ts";
-import { byCode, readJson, redactSecrets, secretsOf } from "./util.ts";
+import { redactSecrets, secretsOf } from "./util.ts";
 import { runExperiment } from "./workflow.ts";
+
+export { dateOf, findUnfinished, newId, type BuildContext, type DepsFactory };
 
 export const USAGE = `usage: pnpm run crew -- --check
        pnpm run crew -- --once [--idea "<text>"]
+       pnpm run crew -- --hours <h>
+       pnpm run crew -- --until HH:MM
 
   --check   check the settings, Tirion, the token's rights on GitHub and SonarQube; writes nothing
   --once    run one experiment from pick to record, or finish the unfinished one
-  --idea    a suggestion for the Analyst (with --once)`;
+  --idea    a suggestion for the Analyst (with --once)
+  --hours   the overnight loop: experiments one after another for this many hours (or until the budget is spent),
+            then the end-of-night comparison and the morning report; the same command after a kill carries on
+  --until   the same, until the next HH:MM in local time`;
 
 export interface Args {
-  mode: "check" | "once";
+  mode: "check" | "once" | "night";
   idea?: string;
+  /** The overnight loop's length, with mode night. */
+  hours?: number;
+  until?: string;
 }
+
+export const MAX_HOURS = 48;
 
 export class UsageError extends Error {}
 
 const MAX_IDEA = 500;
 
-/** `--check`, or `--once` with an optional `--idea <text>`. A lone `--` (from `pnpm run crew -- …`) is ignored. */
+/** The value of `--name value` or `--name=value`; moves `i` past a separate value. */
+function valueOf(args: readonly string[], i: number, name: string): { value: string | undefined; next: number } {
+  const arg = args[i]!;
+  return arg === name ? { value: args[i + 1], next: i + 1 } : { value: arg.slice(name.length + 1), next: i };
+}
+
+/** `--check`, `--once` with an optional `--idea <text>`, or `--hours <h>` / `--until HH:MM`. A lone `--` (from `pnpm run crew -- …`) is ignored. */
 export function parseArgs(argv: readonly string[]): Args {
   let mode: Args["mode"] | undefined;
   let idea: string | undefined;
+  let hours: number | undefined;
+  let until: string | undefined;
   const setMode = (next: Args["mode"]) => {
-    if (mode !== undefined && mode !== next) throw new UsageError("choose --check or --once, not both");
+    if (mode !== undefined && mode !== next) throw new UsageError("choose one of --check, --once, --hours or --until, not several");
     mode = next;
   };
   const args = argv.filter((arg) => arg !== "--");
@@ -43,57 +66,32 @@ export function parseArgs(argv: readonly string[]): Args {
     const arg = args[i]!;
     if (arg === "--check") setMode("check");
     else if (arg === "--once") setMode("once");
-    else if (arg === "--idea" || arg.startsWith("--idea=")) {
+    else if (arg === "--hours" || arg.startsWith("--hours=")) {
+      setMode("night");
+      const { value, next } = valueOf(args, i, "--hours");
+      i = next;
+      const parsed = Number(value);
+      if (value === undefined || value.trim() === "" || !Number.isFinite(parsed) || parsed <= 0 || parsed > MAX_HOURS) throw new UsageError(`--hours needs a number above 0 and at most ${MAX_HOURS}`);
+      if (hours !== undefined || until !== undefined) throw new UsageError("choose --hours or --until, once");
+      hours = parsed;
+    } else if (arg === "--until" || arg.startsWith("--until=")) {
+      setMode("night");
+      const { value, next } = valueOf(args, i, "--until");
+      i = next;
+      if (value === undefined || parseClock(value.trim()) === null) throw new UsageError("--until needs a time of day such as 06:30");
+      if (hours !== undefined || until !== undefined) throw new UsageError("choose --hours or --until, once");
+      until = value.trim();
+    } else if (arg === "--idea" || arg.startsWith("--idea=")) {
       const value = arg === "--idea" ? args[++i] : arg.slice("--idea=".length);
       if (value === undefined || value.trim() === "") throw new UsageError("--idea needs some text");
       idea = value.replace(/\s+/g, " ").trim();
       if (idea.length > MAX_IDEA) throw new UsageError(`--idea is longer than ${MAX_IDEA} characters`);
     } else throw new UsageError(`unknown argument ${arg}`);
   }
-  if (mode === undefined) throw new UsageError("choose --check or --once");
+  if (mode === undefined) throw new UsageError("choose --check, --once, --hours or --until");
   if (idea !== undefined && mode !== "once") throw new UsageError("--idea goes with --once");
-  return { mode, ...(idea === undefined ? {} : { idea }) };
+  return { mode, ...(idea === undefined ? {} : { idea }), ...(hours === undefined ? {} : { hours }), ...(until === undefined ? {} : { until }) };
 }
-
-const pad = (n: number, width = 2) => String(n).padStart(width, "0");
-/** The night's folder, such as `2026-12-19`, in local time. */
-export const dateOf = (now: Date): string => `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-/**
- * A new experiment's id, such as `exp-20261219-231501`. It holds the date, so it is unique across nights: the Tirion
- * session ids are made from it (`<id>-change`, `<id>-fix-1`, …) and `--resume-existing` would continue an old session
- * of the same name. It fits Tirion's rule for session ids (letters, digits, `.`, `_`, `-`; at most 128 characters).
- */
-export const newId = (now: Date): string => `exp-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-
-/**
- * The newest experiment, over every night's folder, that has not finished: it has a record but no `finished` checkpoint.
- * A restart after midnight finds it in the folder of the night it started.
- */
-export function findUnfinished(runsRoot: string): { date: string; id: string } | null {
-  if (!existsSync(runsRoot)) return null;
-  const experiments: { date: string; id: string }[] = [];
-  for (const date of readdirSync(runsRoot)) {
-    const dir = join(runsRoot, date, "experiments");
-    if (!existsSync(dir)) continue;
-    for (const file of readdirSync(dir)) {
-      if (!file.endsWith(".json") || file.endsWith(".checkpoint.json")) continue;
-      const id = file.slice(0, -".json".length);
-      const saved = readJson<{ checkpoint?: { phase?: string } }>(join(dir, `${id}.checkpoint.json`));
-      if (saved?.checkpoint?.phase !== "finished") experiments.push({ date, id });
-    }
-  }
-  experiments.sort((a, b) => byCode(b.id, a.id)); // newest first
-  return experiments[0] ?? null;
-}
-
-export interface BuildContext {
-  /** The folder of the night this experiment belongs to. */
-  runDir: RunDir;
-  runsRoot: string;
-  idea?: string;
-}
-
-export type DepsFactory = (context: BuildContext) => Promise<ExperimentDeps>;
 
 export interface RealOptions {
   /** This process's environment with the settings file on top: for GitHub and Omega's model. */
@@ -129,6 +127,7 @@ export function realDeps(options: RealOptions): DepsFactory {
       timekeeper: new Timekeeper(gh, { maxJobs: config.maxJobs, intents: store.runIntents(), pollMs: 15_000, visibleWithinMs: 180_000 }),
       analyst: new Analyst(model),
       inspector: new InspectorAgent(model),
+      reporter: new Reporter(model),
       store,
       ledger: new CostLedger(runDir, budgetFrom(env)),
       log: new EventLog(runDir),
@@ -194,6 +193,8 @@ export interface MainOptions {
   forkDir?: string;
   /** For tests: fakes instead of the real clients. */
   build?: DepsFactory;
+  /** For tests: the overnight loop's waits between restarts. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 /** The settings file, then the real environment on top of it (as Node's --env-file does). */
@@ -216,6 +217,24 @@ export async function main(argv: readonly string[], options: MainOptions = {}): 
   const secrets = secretsOf(env);
   if (args.mode === "check") {
     return runCheck({ env, processEnv: ownEnv, io, forkDir: resolve(options.forkDir ?? FORK_DIR), fetch: options.fetch, apiBase: options.apiBase, sonarBase: options.sonarBase });
+  }
+  if (args.mode === "night") {
+    try {
+      const result = await runNight({
+        runsRoot: resolve(options.runsRoot ?? "runs"),
+        spec: { ...(args.hours === undefined ? {} : { hours: args.hours }), ...(args.until === undefined ? {} : { until: args.until }) },
+        now: options.now ?? (() => new Date()),
+        io,
+        redact: (text) => redactSecrets(text, secrets),
+        build: options.build ?? realDeps({ env, processEnv: ownEnv, forkDir: resolve(options.forkDir ?? FORK_DIR), apiBase: options.apiBase, sonarBase: options.sonarBase }),
+        ...(options.sleep ? { sleep: options.sleep } : {}),
+      });
+      io.out(`morning report: ${result.morning}`);
+      return result.code;
+    } catch (error) {
+      io.out(`FAIL  ${redactSecrets((error as Error).message, secrets)}`);
+      return 1;
+    }
   }
   try {
     const summary = await runOnce({

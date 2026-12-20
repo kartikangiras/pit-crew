@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { ideaKey, type TriedIdea } from "./agents.ts";
 import type { ExperimentConfig } from "./experiment.ts";
 import { targetFor } from "./targets.ts";
 import type { SimJob } from "./timekeeper/calculator.ts";
@@ -81,24 +82,39 @@ export function jobsPerRun(table: readonly SimJob[], only: string): number {
   return Math.max(1, table.filter((job) => regex.test(job.name)).length);
 }
 
-/** One line for each finished experiment of every night, so the Analyst does not try the same thing twice. */
-export function historyLines(runsRoot: string): string[] {
-  const lines: string[] = [];
-  if (!existsSync(runsRoot)) return lines;
+/** Every finished experiment of every night that picked an idea, with its verdict and reason, oldest first. */
+export function triedIdeas(runsRoot: string): TriedIdea[] {
+  const tried: TriedIdea[] = [];
+  if (!existsSync(runsRoot)) return tried;
   for (const date of readdirSync(runsRoot).sort(byCode)) {
     const dir = join(runsRoot, date, "experiments");
     if (!existsSync(dir)) continue;
     for (const file of readdirSync(dir).sort(byCode)) {
       if (!file.endsWith(".json") || file.endsWith(".checkpoint.json")) continue;
       const record = readJson<ExperimentRecord>(join(dir, file));
-      if (record?.verdict !== undefined && record.pick) lines.push(`${record.pick.pick.idea}: ${record.verdict} (${record.verdictReason ?? ""})`);
+      if (record?.verdict !== undefined && record.pick) {
+        tried.push({ idea: record.pick.pick.idea, key: ideaKey(record.pick.pick), verdict: record.verdict, reason: record.verdictReason ?? "" });
+      }
     }
   }
-  return lines;
+  return tried;
 }
 
-/** Ideas to try, in order. Tried ones show up in the history. */
-export const BACKLOG = ["Split oracle into two parts", "Split sap into two parts"];
+/** One line for each finished experiment of every night, so the Analyst does not try the same thing twice. */
+export function historyLines(runsRoot: string): string[] {
+  return triedIdeas(runsRoot).map((t) => `${t.idea}: ${t.verdict} (${t.reason})`);
+}
+
+/** Ideas to try, in order. Tried ones show up in the history, with the verdict and the reason. */
+export const BACKLOG = [
+  "Split oracle into two parts",
+  "Split sap into two parts",
+  "Start the long jobs first: the quick ones (such as lint) wait a little so that Oracle and SAP take the machines first",
+  "Cut SAP's 4-minute start-up wait",
+  "Split mssql into two parts",
+  "Rebalance CockroachDB's 6 parts",
+  "Anything you find in the timings and logs that this list misses",
+];
 
 export interface ConfigOptions {
   data?: RealData;
@@ -126,6 +142,7 @@ export function realConfig(env: NodeJS.ProcessEnv, options: ConfigOptions): Expe
     analystContext: () => ({
       backlog: [...(options.idea ? [`Suggested by the operator, try this first: ${options.idea}`] : []), ...BACKLOG],
       history: historyLines(options.runsRoot),
+      tried: triedIdeas(options.runsRoot),
     }),
     baselineMedianMs: () => baseline.medianMs,
     baselineRunIds: () => baseline.runIds,

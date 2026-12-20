@@ -50,6 +50,24 @@ export function extractJson<T>(text: string): T {
   return JSON.parse(text.slice(start, end + 1)) as T;
 }
 
+/** An idea that an earlier experiment, on any night, already tried, with what came of it. */
+export interface TriedIdea {
+  idea: string;
+  /** What the idea changes, so the same change in other words is still recognised. See `ideaKey`. */
+  key: string;
+  verdict: string;
+  reason: string;
+}
+
+/** The change an idea makes, in a form that does not depend on the words the Analyst used for it. */
+export function ideaKey(pick: Pick): string {
+  const m: Partial<Modification> = pick.modification ?? {}; // a record may be old or edited by hand
+  const parts = [pick.kind, pick.db, `split${m.split ?? 1}`, `scale${m.scale ?? 1}`, `duration${m.durationMs ?? ""}`, `ready${m.readyAfterMs ?? 0}`];
+  return pick.kind === "pipeline" ? `${parts.join(":")}:${m.match}` : parts.join(":");
+}
+
+const MIN_DIFFERENCE = 12;
+
 export interface AnalystContext {
   /** Every job of a typical run, with its time. */
   jobs: SimJob[];
@@ -57,6 +75,8 @@ export interface AnalystContext {
   backlog: string[];
   /** One line per finished experiment. */
   history: string[];
+  /** The same experiments as data, for the rule that a thrown-out idea is not offered again without a difference. */
+  tried?: TriedIdea[];
   /** Text the Analyst has read: timings, logs. */
   notes?: string;
 }
@@ -72,7 +92,10 @@ pipeline faster. Use the calculator tool to test the idea before you answer: it 
 Answer with one JSON object: {"idea","kind":"job"|"pipeline","db","modification":{"match","split"?,"scale"?,"durationMs"?,"setupMs"?,"readyAfterMs"?},"expectation","prompt"}.
 "db" is the database of a job change, such as "oracle"; plain code works out the job names, artifacts and driver folder, so never name them.
 "kind":"pipeline" is for a change to the order or number of jobs: "match" is a regular expression for the jobs it changes and "readyAfterMs" makes them wait so that others start first.
-"prompt" is the exact task for the Mechanic, who edits files in the fork. Never split into three parts while the limit is 20 machines.`;
+"prompt" is the exact task for the Mechanic, who edits files in the fork. Never split into three parts while the limit is 20 machines.
+The list "Finished so far" holds every experiment of every night with its verdict and the reason. Never offer a KEPT idea again (it is already in master).
+Never offer an idea that was thrown out, blocked or left for a person unless you add a field "different" that says what is different this time, in a sentence.
+When the backlog is used up, read the timings and the finished list and offer anything else the job table shows.`;
 
 /** Every job with its time and how much of it is tests, for the Analyst's prompt. */
 export function describeJobs(jobs: readonly SimJob[]): string {
@@ -136,6 +159,11 @@ export class Analyst {
         feedback = `Your last answer was unusable: ${(error as Error).message}. Answer with the JSON object only.`;
         continue;
       }
+      const repeat = repeatProblem(pick, context.tried ?? []);
+      if (repeat !== null) {
+        feedback = repeat;
+        continue;
+      }
       const estimate = estimateChange(context.jobs, pick.modification);
       if (!(estimate.estimateMs < estimate.baselineMs)) {
         feedback = `The calculator says "${pick.idea}" does not make the stage faster (${Math.round(estimate.baselineMs)} ms to ${Math.round(estimate.estimateMs)} ms). Pick another idea.`;
@@ -145,6 +173,24 @@ export class Analyst {
     }
     return null;
   }
+}
+
+const normalize = (text: string): string =>
+  text
+    .toLowerCase()
+    .split(/[^a-z0-9]/)
+    .filter(Boolean)
+    .join(" ");
+
+/** Why this idea may not be offered again, or null. A kept idea never; any other only with a stated difference. */
+export function repeatProblem(pick: Pick, tried: readonly TriedIdea[]): string | null {
+  const key = ideaKey(pick);
+  const idea = normalize(pick.idea);
+  const earlier = tried.find((t) => t.key === key || normalize(t.idea) === idea);
+  if (earlier === undefined) return null;
+  if (earlier.verdict === "KEPT") return `"${pick.idea}" was already kept (${earlier.reason}); it is in master. Pick another idea.`;
+  if ((pick.different ?? "").trim().length >= MIN_DIFFERENCE) return null;
+  return `"${pick.idea}" is the same as "${earlier.idea}", which ended ${earlier.verdict}: ${earlier.reason}. Pick another idea, or add a "different" field that says what is different this time.`;
 }
 
 function cleanModification(args: Record<string, unknown>): Modification {
@@ -206,3 +252,36 @@ export class InspectorAgent {
   }
 }
 
+
+const REPORTER_INSTRUCTIONS = `You are the Reporter of Pit Crew. Write the morning report as Markdown from the FACTS you are given, and from nothing else.
+Rules: copy every number, time, amount, id and link exactly as it appears in the facts; never calculate a new number and never round; do not number list items.
+The line in the facts that begins "Stage time", "Nothing was kept" or "The night did not" is the headline: put it right under the title, copied word for word.
+Use these sections, in this order: "# Morning report" with the headline first (stage time before and after), "## Experiments" (each with its verdict, the reason and its links: pull request, runs, Inspector checks),
+"## Needs you (YOUR CALL)", "## Thrown out and why", "## Spending". If a section has nothing in it, say so in one line.`;
+
+/** Anything that can turn the night's facts into a report; the Reporter is one, the tests have another. */
+export interface ReportSource {
+  /** Write the report for these facts. `problem` names what was wrong with the last try, if any. */
+  write(facts: string, problem?: string): Promise<string>;
+  costUsd: number;
+}
+
+/** The Reporter: an Omega agent with a model. It only writes up facts that plain code gathered from saved records. */
+export class Reporter implements ReportSource {
+  private readonly model: AgentModel;
+  costUsd = 0;
+
+  constructor(model: AgentModel) {
+    this.model = model;
+  }
+
+  async write(facts: string, problem?: string): Promise<string> {
+    const call = await callAgent(
+      this.model,
+      { name: "Reporter", instructions: REPORTER_INSTRUCTIONS },
+      `FACTS:\n${facts}${problem ? `\n\nYour last report was refused: ${problem}\nWrite it again.` : ""}`,
+    );
+    this.costUsd += call.costUsd;
+    return call.content;
+  }
+}

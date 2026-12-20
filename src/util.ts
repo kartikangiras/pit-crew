@@ -62,6 +62,14 @@ export function writeJsonAtomic(path: string, value: unknown): void {
   renameSync(tmp, path);
 }
 
+/** Write text to a temporary name, then rename it, so a kill never leaves half a file. */
+export function writeTextAtomic(path: string, text: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, text);
+  renameSync(tmp, path);
+}
+
 export function readJson<T>(path: string): T | null {
   if (!existsSync(path)) return null;
   try {

@@ -28,6 +28,12 @@ export class KillSwitch {
     return this.target === `tirion-running:${sessionId}`;
   }
 
+  /** A call made by the end-of-night runs belongs to step `final`, whichever experiment step came last. */
+  private stepOf(args: unknown[]): string {
+    const first = args[0] as { label?: string } | undefined;
+    return typeof first?.label === "string" && first.label.startsWith("night-") ? "final" : this.step;
+  }
+
   private wrap<T extends object>(object: T, methods: readonly string[]): T {
     return new Proxy(object, {
       get: (target, property) => {
@@ -35,7 +41,7 @@ export class KillSwitch {
         if (typeof value !== "function") return value;
         if (!methods.includes(String(property))) return (value as (...a: unknown[]) => unknown).bind(target);
         return async (...args: unknown[]) => {
-          const key = `${this.step}/${String(property)}`;
+          const key = `${this.stepOf(args)}/${String(property)}`;
           const n = (this.counts.get(key) ?? 0) + 1;
           this.counts.set(key, n);
           this.point(`${key}#${n}/before`);
@@ -72,17 +78,21 @@ export class KillSwitch {
 /** An experiment that tells the kill switch which step it is in. */
 export class KillableExperiment extends Experiment {
   private readonly ks: KillSwitch;
+  private readonly scope: (id: string) => string;
 
-  constructor(deps: ConstructorParameters<typeof Experiment>[0], ks: KillSwitch) {
+  /** `scope` puts a prefix before the step names of the later experiments of a night, so that each moment has its own name. */
+  constructor(deps: ConstructorParameters<typeof Experiment>[0], ks: KillSwitch, scope: (id: string) => string = () => "") {
     super(deps);
     this.ks = ks;
+    this.scope = scope;
   }
 
   override async step(name: string, id: string): Promise<string> {
-    this.ks.step = name;
-    this.ks.point(`${name}/start`);
+    const at = `${this.scope(id)}${name}`;
+    this.ks.step = at;
+    this.ks.point(`${at}/start`);
     const result = await super.step(name, id);
-    this.ks.point(`${name}/end`);
+    this.ks.point(`${at}/end`);
     return result;
   }
 }

@@ -90,6 +90,8 @@ export interface Pick {
   expectation: string;
   /** The task for the Mechanic. */
   prompt: string;
+  /** Said by the Analyst when it offers an idea that was tried before: what is different this time. */
+  different?: string;
 }
 
 export interface RoundResult {

@@ -174,7 +174,8 @@ describe("the Mechanic wrapper", () => {
     const second = setup([{ exitCode: 143, stdout: "", stderr: "" }]);
     expect((await second.mechanic.run(task)).problem).toContain("out of time");
     const third = setup([lost, lost, lost]);
-    expect((await third.mechanic.run(task)).problem).toContain("exited 75");
+    // Three times in a row is not a verdict on the work: the experiment's step is repeated from its checkpoint.
+    await expect(third.mechanic.run(task)).rejects.toMatchObject({ name: "TransientError", message: expect.stringContaining("exited 75") });
   });
   it("does not trust exit 0 when a command was denied or no result was written", async () => {
     const denied = setup([(file) => (writeResult(file, { ...ok, tools: { calls: 1, successes: 0, errors: 0, denials: 1 } }), { exitCode: 0, stdout: "", stderr: "" })]);

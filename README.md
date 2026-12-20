@@ -14,9 +14,42 @@ TypeORM (`kartikangiras/typeorm`).
 | Inspector | Omega agent with a model | Assumes the speed-up is a cheat and tries to prove it; four checks decide (same tests, same coverage, clean diff, planted bug caught). |
 | Reporter | Omega agent with a model | Writes the morning report from saved records only. |
 
-Each experiment is its own Omega workflow (`exp-001`, …): pick, change, gate, time, inspect, confirm,
+Each experiment is its own Omega workflow (`exp-20261219-231501`, …): pick, change, gate, time, inspect, confirm,
 merge, record, with a checkpoint after every step. Kill the process at any moment and restart it: runs,
-branches, pull requests and Tirion sessions are found again by fixed labels and ids, never started twice.
+branches, pull requests and Tirion sessions are found again by fixed labels and ids, never started twice
+(see [docs/pull-the-plug.md](docs/pull-the-plug.md)).
+
+```mermaid
+flowchart TB
+  subgraph team [The team]
+    Analyst["Analyst<br/>Omega agent"]
+    Mechanic["Mechanic<br/>Tirion"]
+    Timekeeper["Timekeeper<br/>plain code"]
+    Inspector["Inspector<br/>Omega agent"]
+    Reporter["Reporter<br/>Omega agent"]
+  end
+  subgraph experiment [One experiment: a workflow with a checkpoint after every step]
+    pick["pick"] --> change["change"] --> gate["gate"] --> time["time"] --> inspect["inspect"] --> confirm["confirm"] --> merge["merge"] --> record["record"]
+  end
+  Analyst -. picks the idea .-> pick
+  Mechanic -. edits the code .-> change
+  Mechanic -. fixes what the gate finds .-> gate
+  Timekeeper -. times the runs .-> time
+  Inspector -. tries to prove a cheat .-> inspect
+  Timekeeper -. second Node version .-> confirm
+  record --> loop{{"time and budget left?"}}
+  loop -- yes --> pick
+  loop -- no --> night["end of night: 3 whole-pipeline runs of master against the baseline"]
+  night --> Reporter --> morning["runs/date/morning.md"]
+```
+
+## How a change is made and merged
+
+Tirion makes every change, and only Tirion: the Mechanic starts it headless, in its own checkout of the fork, with a fixed
+session id, and never lets it commit, push or hold the GitHub token. Plain code commits the result to a branch, pushes it and
+opens a pull request. Nothing merges until the pull request's `pit-crew-gate` check, which is SonarQube's quality gate,
+passes; findings go back to Tirion to fix (twice at most). After the gate the change is timed on GitHub's machines, the
+Inspector tries to prove it a cheat, and only a change that passes all of that is merged.
 
 ## Run it
 
@@ -29,6 +62,29 @@ pnpm run coverage      # at least 80% is required
 
 Node.js 22.18 or later. Models for Omega's agents come from `OMEGA_MODEL`. Tests use `scriptedModel` and
 `functionModel` from `@future-agi/omega-core/testing`.
+
+The crew, with the real GitHub, Tirion and model:
+
+```sh
+pnpm run crew -- --check                 # settings, Tirion, the token's rights, SonarQube; writes nothing
+pnpm run crew -- --once                  # one experiment, or finish the unfinished one
+pnpm run crew -- --once --idea "Start Oracle first"
+pnpm run crew -- --hours 8               # the overnight loop for 8 hours (or until BUDGET_USD is spent)
+pnpm run crew -- --until 06:30           # the same, until the next 06:30 local time
+```
+
+The overnight loop finishes any unfinished experiment first, then runs experiments one after another. It starts none that
+cannot finish, with the end-of-night runs, before the limit; it stops starting work when Omega's and Tirion's cost reach
+`BUDGET_USD`; and it restarts a workflow that failed on a transient error (connection, 5xx, rate limit, Tirion's exit 75)
+from its checkpoint, three times at most. A permanent error, such as a 403 about the token's permissions, stops it with the
+message. At the end it runs master three times as a whole pipeline against the baseline and the Reporter writes
+`runs/<date>/morning.md`. The same command after a kill carries on, with the same end time.
+
+## Latest morning report
+
+<!-- morning-headline -->
+No night run yet.
+<!-- /morning-headline -->
 
 ## Are the calculator and the Inspector right?
 

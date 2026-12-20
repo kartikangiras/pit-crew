@@ -12,6 +12,8 @@ export interface FakeTirionOptions {
   script: string;
   /** How long a session takes, so a test can kill us while Tirion is still working. */
   delayMs?: number;
+  /** A session does not finish until this file exists. */
+  holdFile?: string;
 }
 
 export interface SessionEvent {
@@ -65,7 +67,7 @@ export class FakeTirion implements TirionLauncher {
     }
     const child = spawn(
       process.execPath,
-      [CHILD, JSON.stringify({ ...launch, stateDir: this.o.stateDir, script: this.o.script, delayMs: this.o.delayMs ?? 0 })],
+      [CHILD, JSON.stringify({ ...launch, stateDir: this.o.stateDir, script: this.o.script, delayMs: this.o.delayMs ?? 0, ...(this.o.holdFile === undefined ? {} : { holdFile: this.o.holdFile }) })],
       { detached: true, stdio: "ignore" },
     );
     return new Promise((resolve) => {

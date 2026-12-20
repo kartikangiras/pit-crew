@@ -1,16 +1,18 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { functionModel } from "@future-agi/omega-core/testing";
-import { Analyst, InspectorAgent, type AgentModel } from "../agents.ts";
+import { Analyst, InspectorAgent, validatePick, type AgentModel, type ReportSource } from "../agents.ts";
+import { historyLines } from "../config.ts";
 import { Experiment, type ExperimentConfig, type ExperimentDeps } from "../experiment.ts";
+import type { DepsFactory } from "../runs.ts";
 import { git, GitCheckout } from "../git.ts";
 import { Mechanic, type TirionLauncher } from "../mechanic.ts";
 import { CostLedger, EventLog, ExperimentStore, RunDir } from "../store.ts";
-import type { SimJob } from "../timekeeper/calculator.ts";
+import { estimateChange, type SimJob } from "../timekeeper/calculator.ts";
 import { Timekeeper } from "../timekeeper/timekeeper.ts";
-import type { CheckoutPort, GitHubPort } from "../types.ts";
+import type { CheckoutPort, GitHubPort, Pick } from "../types.ts";
 import { FakeGitHub, type FakeJobPlan, type FakeRunPlan, type RunContext } from "./github.ts";
 import { FakeTirion } from "./tirion.ts";
 
@@ -128,12 +130,18 @@ export interface HarnessOptions {
   runDate?: string;
   flags?: Record<string, unknown>;
   tirionDelayMs?: number;
+  /** Tirion's sessions work until this file exists. */
+  tirionHoldFile?: string;
   visibleAfterMs?: number;
   plan?: (context: RunContext) => Promise<FakeRunPlan>;
   model?: AgentModel;
   budgetUsd?: number;
   /** Wrap the ports the experiment talks to, for example to kill the process at a chosen moment. */
   instrument?: (ports: Ports) => Partial<Ports>;
+  /** The overnight loop's stand-ins: who picks the ideas, who writes the report, what the Analyst is told. */
+  analyst?: ExperimentDeps["analyst"];
+  reporter?: ReportSource;
+  analystContext?: ExperimentConfig["analystContext"];
 }
 
 export interface Ports {
@@ -164,7 +172,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
         ? { state: "success", findings: [] }
         : { state: "failure", findings: ["S1234: remove this (lint-issue.txt)"] },
   });
-  const tirion = new FakeTirion({ stateDir: join(root, "tirion-state"), script: SCENARIO_SCRIPT, delayMs: options.tirionDelayMs ?? 0 });
+  const tirion = new FakeTirion({ stateDir: join(root, "tirion-state"), script: SCENARIO_SCRIPT, delayMs: options.tirionDelayMs ?? 0, ...(options.tirionHoldFile === undefined ? {} : { holdFile: options.tirionHoldFile }) });
   const checkout = new GitCheckout(checkoutDir);
   const wrapped = options.instrument?.({ gh, checkout, launcher: tirion }) ?? {};
   const mechanic = new Mechanic(wrapped.launcher ?? tirion, { resultsDir: runDir.tirionDir(), pollMs: 20, sleep: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 20))) });
@@ -186,7 +194,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     gateTimeoutMs: 60_000,
     jobsPerRun: () => 1,
     jobTable,
-    analystContext: () => ({ backlog: ["Split oracle into two parts", "Split sap into two parts"], history: [] }),
+    analystContext: options.analystContext ?? (() => ({ backlog: ["Split oracle into two parts", "Split sap into two parts"], history: [] })),
     baselineMedianMs: () => 12 * 60_000 + 27_000,
     baselineRunIds: () => [],
     stagePattern: "^tests-linux",
@@ -198,8 +206,9 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     checkout: wrapped.checkout ?? checkout,
     mechanic,
     timekeeper,
-    analyst: new Analyst(model),
+    analyst: options.analyst ?? new Analyst(model),
     inspector: new InspectorAgent(model),
+    ...(options.reporter ? { reporter: options.reporter } : {}),
     store,
     ledger,
     log,
@@ -210,11 +219,46 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   return { root, gh, tirion, deps, store, runDir, ledger, mechanic };
 }
 
+/**
+ * The factory the overnight loop builds each night's (and each unfinished experiment's) dependencies with: the same fake
+ * world under `root` every time, a Reporter that echoes the facts, and an Analyst that has one idea and then none.
+ */
+export function nightBuild(root: string, options: Omit<HarnessOptions, "root" | "runDate"> = {}): DepsFactory {
+  const runsRoot = join(root, "runs");
+  return async ({ runDir }) =>
+    (
+      await createHarness({
+        analyst: oneIdeaAnalyst(),
+        reporter: echoReporter(),
+        analystContext: () => ({ backlog: ["Split oracle into two parts"], history: historyLines(runsRoot) }),
+        ...options,
+        root,
+        runDate: basename(runDir.root),
+      })
+    ).deps;
+}
+
 /** Set by a test that wants the Inspector's first bug to break the build. */
 let PICK_BUG_FIRST = false;
 export const inspectorBreaksBuildFirst = (on: boolean) => {
   PICK_BUG_FIRST = on;
 };
+
+/** An Analyst that offers the one idea, once: with something in the history it has no more ideas. */
+export function oneIdeaAnalyst(): ExperimentDeps["analyst"] {
+  return {
+    costUsd: 0,
+    pick: async (context) => {
+      if (context.history.length > 0) return null;
+      const pick = validatePick(structuredClone(PICK) as Pick);
+      const estimate = estimateChange(context.jobs, pick.modification);
+      return { pick, estimateMs: estimate.estimateMs, baselineMs: estimate.baselineMs };
+    },
+  };
+}
+
+/** A Reporter that hands the facts back as the report: they are a report, and every number in them is in the records. */
+export const echoReporter = (): ReportSource => ({ costUsd: 0, write: async (facts) => facts });
 
 export function scriptedAgents(): AgentModel {
   const model = functionModel({

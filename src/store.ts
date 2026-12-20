@@ -97,6 +97,11 @@ export class CostLedger {
       .reduce((sum, entry) => sum + entry.usd, 0);
   }
 
+  /** The spending limit, in US dollars. */
+  get limitUsd(): number {
+    return this.budgetUsd;
+  }
+
   overBudget(): boolean {
     return this.totalUsd() >= this.budgetUsd;
   }
