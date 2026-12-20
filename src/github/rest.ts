@@ -75,7 +75,11 @@ interface RawArtifact {
   name: string;
   expired?: boolean;
 }
+interface RawSuite {
+  app?: { slug?: string } | null;
+}
 interface RawPull {
+  created_at?: string;
   number: number;
   html_url: string;
   state: string;
@@ -371,6 +375,10 @@ export class GitHubRest implements GitHubPort {
     for (let attempt = 1; ; attempt++) {
       try {
         const res = await this.send("POST", path, { ref: request.ref, inputs: { only: request.only, label: request.label } }, true, false);
+        if (res.status === 422) {
+          const said = (await res.clone().text().catch(() => "")).replace(/\s+/g, " ").trim().slice(0, 300);
+          if (/Actions has been disabled/i.test(said)) throw new Error(this.redact(`GitHub Actions is disabled for ${OWNER}/${REPO} (GitHub's answer: ${said}); no run can start until it is enabled again.`)); // final: not retried
+        }
         if (!res.ok) await this.fail("POST", res, path);
         await res.arrayBuffer().catch(() => undefined);
         return;
@@ -450,9 +458,21 @@ export class GitHubRest implements GitHubPort {
     const pr = await this.json<RawPull>("GET", `${this.repoPath}/pulls/${prNumber}`);
     const checks = await this.pages<RawCheck>(`${this.repoPath}/commits/${pr.head.sha}/check-runs?per_page=100&check_name=${GATE_CHECK}`, "check_runs");
     const gate = checks.filter((check) => check.name === GATE_CHECK).sort((a, b) => b.id - a.id)[0];
-    if (!gate || gate.status !== "completed") return { state: "pending", findings: [] };
+    if (!gate || gate.status !== "completed") return { state: "pending", findings: [], ...(await this.notStarted(pr)) };
     if (gate.conclusion === "success") return { state: "success", findings: [] };
     return { state: "failure", findings: await this.findings(prNumber) };
+  }
+
+  /**
+   * Pending cannot tell slow from never. A pull request older than 10 minutes whose head commit has no check suite from
+   * GitHub Actions at all has not started its gate: say so (a `notice`; the state and the timeout stay as they are).
+   */
+  private async notStarted(pr: RawPull): Promise<{ notice?: string }> {
+    const created = pr.created_at ? Date.parse(pr.created_at) : Number.NaN;
+    if (!(this.now() - created > 10 * 60_000)) return {};
+    const suites = await this.pages<RawSuite>(`${this.repoPath}/commits/${pr.head.sha}/check-suites?per_page=100`, "check_suites");
+    if (suites.some((suite) => suite.app?.slug === "github-actions")) return {};
+    return { notice: `the gate has not started: pull request #${pr.number} is older than 10 minutes and its head commit has no GitHub Actions check suite; GitHub Actions may be disabled for ${OWNER}/${REPO}` };
   }
 
   /** SonarQube's open issues for the pull request. If SonarCloud can't be reached the gate still fails, and a finding says so. */

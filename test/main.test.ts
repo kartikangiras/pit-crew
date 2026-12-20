@@ -385,8 +385,8 @@ exec "${real}" "$@"
   // A stand-in for Anthropic's Messages API: the one short answer the check asks for, streamed as the real one does.
   const R = "/repos/kartikangiras/typeorm";
   const good = () => ({
-    [`${R}/pulls`]: { status: 422, json: { message: "Validation Failed" } },
-    [`${R}/actions/workflows/tests.yml/dispatches`]: { status: 422, json: { message: "No ref found" } },
+    [`${R}/pulls`]: { status: 422, json: { message: "Validation Failed", errors: [{ resource: "PullRequest", field: "head", code: "invalid" }] } },
+    [`${R}/actions/workflows/tests.yml/dispatches`]: { status: 422, json: { message: "No ref found for: pit-crew/check-none-1" } },
     "/v1/messages": { stream: anthropicStream("OK") },
     "/repos/kartikangiras/typeorm": { json: { permissions: { pull: true, push: true } } },
     "/repos/typeorm/typeorm": { json: { permissions: { pull: true, push: false, admin: false } } },
@@ -498,6 +498,22 @@ else process.exit(2);
     const noActions = await check(settings(), { routes: { ...good(), [`${R}/actions/workflows/tests.yml/dispatches`]: denied } });
     expect(noActions.text).toContain("FAIL  the token lacks Actions: write: a test workflow dispatch answered 403");
     expect(noActions.text).not.toContain(TOKEN);
+  });
+  it("fails when GitHub says Actions is disabled, or a 422 says anything else, and a 404 proves nothing", async () => {
+    const off = { status: 422, json: { message: "Actions has been disabled for this repository." } };
+    const disabled = await check(settings(), { routes: { ...good(), [`${R}/actions/workflows/tests.yml/dispatches`]: off } });
+    expect(disabled.code).toBe(1);
+    expect(disabled.text).toContain("FAIL  GitHub Actions is disabled for kartikangiras/typeorm (GitHub's answer: {\"message\":\"Actions has been disabled for this repository.\"}); no run can start until it is enabled again.");
+    expect(disabled.text).not.toContain("Actions: write is allowed");
+    const offPulls = await check(settings(), { routes: { ...good(), [`${R}/pulls`]: off } });
+    expect(offPulls.text).toContain("FAIL  GitHub Actions is disabled for kartikangiras/typeorm");
+    const odd = await check(settings(), { routes: { ...good(), [`${R}/actions/workflows/tests.yml/dispatches`]: { status: 422, json: { message: "Workflow does not have 'workflow_dispatch' trigger" } } } });
+    expect(odd.text).toContain("FAIL  a test workflow dispatch answered 422 with an unexpected message, so Actions: write is not proven (GitHub's answer: {\"message\":\"Workflow does not have 'workflow_dispatch' trigger\"})");
+    const other = await check(settings(), { routes: { ...good(), [`${R}/pulls`]: { status: 422, json: { message: "Validation Failed", errors: [{ field: "base" }] } } } });
+    expect(other.text).toContain("FAIL  a test pull request answered 422 with an unexpected message");
+    const notFound = await check(settings(), { routes: { ...good(), [`${R}/pulls`]: { status: 404 } } });
+    expect(notFound.text).toContain("FAIL  a test pull request answered 404; Pull requests: write is not proven");
+    for (const r of [disabled, other, notFound]) expect(r.text).not.toContain(TOKEN);
   });
   it("fails when a probe creates something, saying to remove it by hand, and on any other answer", async () => {
     const made = await check(settings(), { routes: { ...good(), [`${R}/pulls`]: { status: 201, json: {} }, [`${R}/actions/workflows/tests.yml/dispatches`]: { status: 204 } } });

@@ -389,6 +389,50 @@ describe("pull requests", () => {
   });
 });
 
+describe("Actions disabled on the fork", () => {
+  const post = `POST ${R}/actions/workflows/tests.yml/dispatches`;
+  const disabled = { status: 422, json: { message: "Actions has been disabled for this repository." } };
+  it("says so on a dispatch, and does not retry or look for a run", async () => {
+    on(post, disabled);
+    const error = (await client().dispatch({ ref: "r", only: "o", label: "l" }).catch((e: Error) => e)) as Error;
+    expect(error.message).toBe("GitHub Actions is disabled for kartikangiras/typeorm (GitHub's answer: {\"message\":\"Actions has been disabled for this repository.\"}); no run can start until it is enabled again.");
+    expect(seen).toHaveLength(1);
+    expect(sleeps).toEqual([]);
+    expect(error.message).not.toContain(TOKEN);
+  });
+  it("keeps a plain 422 as the old error", async () => {
+    on(post, { status: 422, json: { message: "No ref found for: x" } });
+    await expect(client().dispatch({ ref: "x", only: "o", label: "l" })).rejects.toThrow(/answered 422: .*No ref found/);
+  });
+});
+
+describe("a gate that never started", () => {
+  const pull = (age: number) => rawPull(5, { created_at: new Date(now - age).toISOString() });
+  const suites = `GET ${R}/commits/sha-5/check-suites`;
+  const setup = (age: number, checkSuites: object[]) => {
+    on(`GET ${R}/pulls/5`, { json: pull(age) });
+    on(`GET ${R}/commits/sha-5/check-runs`, { json: { check_runs: [] } });
+    on(suites, { json: { total_count: checkSuites.length, check_suites: checkSuites } });
+  };
+  it("adds a notice for an old pull request whose head has no GitHub Actions suite, but stays pending", async () => {
+    setup(11 * 60_000, [{ app: { slug: "sonarqubecloud" } }, { app: null }]);
+    const gate = await client().getGate(5);
+    expect(gate.state).toBe("pending");
+    expect(gate.findings).toEqual([]);
+    expect(gate.notice).toMatch(/gate has not started.*#5.*older than 10 minutes.*GitHub Actions may be disabled for kartikangiras\/typeorm/);
+  });
+  it("has no notice when a GitHub Actions suite exists, when the pull request is young, or when the date is missing", async () => {
+    setup(11 * 60_000, [{ app: { slug: "github-actions" } }]);
+    expect((await client().getGate(5)).notice).toBeUndefined();
+    seen = [];
+    setup(9 * 60_000, []);
+    expect((await client().getGate(5)).notice).toBeUndefined();
+    expect(count(suites)).toBe(0); // not even asked
+    on(`GET ${R}/pulls/5`, { json: rawPull(5) });
+    expect((await client().getGate(5)).notice).toBeUndefined();
+  });
+});
+
 describe("the gate", () => {
   const check = (id: number, extra: object = {}) => ({ id, name: "sonarqube", status: "completed", conclusion: "success", ...extra });
   const checks = (sha: string, runs: object[]) => on(`GET ${R}/commits/${sha}/check-runs`, { json: { total_count: runs.length, check_runs: runs } });
