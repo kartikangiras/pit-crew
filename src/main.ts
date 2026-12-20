@@ -96,7 +96,10 @@ export interface BuildContext {
 export type DepsFactory = (context: BuildContext) => Promise<ExperimentDeps>;
 
 export interface RealOptions {
+  /** This process's environment with the settings file on top: for GitHub and Omega's model. */
   env: NodeJS.ProcessEnv;
+  /** This process's own environment, which Tirion gets (without the GitHub token) and nothing from the settings file. Default process.env. */
+  processEnv?: NodeJS.ProcessEnv;
   forkDir?: string;
   /** For tests: a local server instead of api.github.com and sonarcloud.io. */
   apiBase?: string;
@@ -121,7 +124,8 @@ export function realDeps(options: RealOptions): DepsFactory {
       gh,
       checkout: new GitCheckout(forkDir, token),
       // Tirion's result files go in runs/<date>/tirion, which git ignores. Tirion gets no GITHUB_TOKEN.
-      mechanic: new Mechanic(new RealTirion({ env }), { resultsDir: runDir.tirionDir(), pollMs: 15_000 }),
+      // TIRION_BIN may come from either; Tirion's environment is this process's own, as when it is run by hand.
+      mechanic: new Mechanic(new RealTirion({ bin: env.TIRION_BIN?.trim() || undefined, env: options.processEnv ?? process.env }), { resultsDir: runDir.tirionDir(), pollMs: 15_000 }),
       timekeeper: new Timekeeper(gh, { maxJobs: config.maxJobs, intents: store.runIntents(), pollMs: 15_000, visibleWithinMs: 180_000 }),
       analyst: new Analyst(model),
       inspector: new InspectorAgent(model),
@@ -205,17 +209,18 @@ export async function main(argv: readonly string[], options: MainOptions = {}): 
     io.out(`${(error as Error).message}\n${USAGE}`);
     return 2;
   }
-  const env = withEnvFile(options.env ?? process.env, options.envFile === undefined ? ".env" : options.envFile);
+  const ownEnv = options.env ?? process.env;
+  const env = withEnvFile(ownEnv, options.envFile === undefined ? ".env" : options.envFile);
   const secrets = secretsOf(env);
   if (args.mode === "check") {
-    return runCheck({ env, io, forkDir: options.forkDir, fetch: options.fetch, apiBase: options.apiBase, sonarBase: options.sonarBase });
+    return runCheck({ env, processEnv: ownEnv, io, forkDir: options.forkDir, fetch: options.fetch, apiBase: options.apiBase, sonarBase: options.sonarBase });
   }
   try {
     const summary = await runOnce({
       runsRoot: options.runsRoot ?? "runs",
       now: options.now ?? (() => new Date()),
       io,
-      build: options.build ?? realDeps({ env, forkDir: options.forkDir, apiBase: options.apiBase, sonarBase: options.sonarBase }),
+      build: options.build ?? realDeps({ env, processEnv: ownEnv, forkDir: options.forkDir, apiBase: options.apiBase, sonarBase: options.sonarBase }),
       ...(args.idea === undefined ? {} : { idea: args.idea }),
     });
     io.out(redactSecrets(`${summary.id}: ${summary.verdict}${summary.reason ? ` - ${summary.reason}` : ""}`, secrets));

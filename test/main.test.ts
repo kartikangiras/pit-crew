@@ -4,10 +4,13 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { anthropicStream } from "./anthropic-stub.ts";
+import { loadRealData } from "../src/config.ts";
 import { GitHubRest } from "../src/github/rest.ts";
 import { createHarness } from "../src/fakes/harness.ts";
 import { GitCheckout } from "../src/git.ts";
+import { modelKeyNames } from "../src/check.ts";
 import { USAGE, UsageError, dateOf, findUnfinished, main, newId, parseArgs, realDeps, withEnvFile, type DepsFactory } from "../src/main.ts";
 import { RealTirion } from "../src/tirion-launcher.ts";
 import { assertSessionId } from "../src/util.ts";
@@ -17,6 +20,7 @@ const TOKEN = "ghp_SECRETtoken0123456789abcdef";
 const KEY = "sk-ant-SECRETKEY-0123456789";
 const roots: string[] = [];
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 const tmp = () => {
@@ -246,6 +250,65 @@ describe("the real clients", () => {
     expect(deps.runDir).toBe(ctx.runDir);
     expect(RealTirion.name).toBe("RealTirion");
   });
+  it("give Omega's agents the key from the settings object, which is not in process.env", async () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", undefined as unknown as string);
+    vi.stubEnv("ANTHROPIC_AUTH_TOKEN", undefined as unknown as string);
+    vi.stubEnv("ANTHROPIC_BASE_URL", undefined as unknown as string);
+    const seenKeys: (string | string[] | undefined)[] = [];
+    const bodies: string[] = [];
+    const pick = { idea: "Split oracle into two parts", kind: "job", db: "oracle", modification: { match: "oracle", split: 2 }, expectation: "faster", prompt: "Split the oracle job" };
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        seenKeys.push(req.headers["x-api-key"]);
+        bodies.push(`${req.method} ${req.url}`);
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.end(anthropicStream(JSON.stringify(pick), { input: 100, output: 50 }));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const settings = { ...env, ANTHROPIC_BASE_URL: url } as NodeJS.ProcessEnv;
+      const deps = await realDeps({ env: settings, forkDir: fork(), apiBase: "http://127.0.0.1:9" })(context());
+      const pitch = await deps.analyst.pick({ jobs: loadRealData().jobTable, backlog: [], history: [] });
+      expect(pitch?.pick.idea).toBe("Split oracle into two parts");
+      expect(pitch!.estimateMs).toBeLessThan(pitch!.baselineMs);
+      expect(seenKeys).toEqual([KEY]); // the Analyst's call reached the server with the key from the object
+      expect(bodies[0]).toBe("POST /v1/messages");
+      expect(deps.analyst.costUsd).toBeGreaterThan(0);
+      expect(process.env.ANTHROPIC_API_KEY).toBeUndefined();
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+  it("give tirion this process's own environment, never the GitHub token or anything from the settings file", async () => {
+    const dir = tmp();
+    const report = join(dir, "report.json");
+    const bin = join(dir, "tirion");
+    writeFileSync(
+      bin,
+      `#!/usr/bin/env node
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+const at = (flag) => args[args.indexOf(flag) + 1];
+const e = process.env;
+fs.writeFileSync(process.env.STAND_IN_REPORT, JSON.stringify({ own: e.OWN ?? null, fromFile: e.ONLY_IN_FILE ?? null, key: e.ANTHROPIC_API_KEY ?? null, token: e.GITHUB_TOKEN ?? null, gh: e.GH_TOKEN ?? null }));
+fs.mkdirSync(require("node:path").dirname(at("--result-file")), { recursive: true });
+fs.writeFileSync(at("--result-file"), JSON.stringify({ exit_code: 0, outcome: { status: "completed" }, tools: { denials: 0 }, usage: { turn: { estimated_usd_micros: 1 } } }));
+`,
+    );
+    chmodSync(bin, 0o755);
+    const own = { PATH: process.env.PATH, OWN: "yes", STAND_IN_REPORT: report, GITHUB_TOKEN: "ghp_FROM_THE_SHELL" } as NodeJS.ProcessEnv;
+    // What main builds: the settings file on top of the process's environment.
+    const merged = { ...env, ...own, ONLY_IN_FILE: "file-value", TIRION_BIN: bin, GITHUB_TOKEN: TOKEN } as NodeJS.ProcessEnv;
+    const forkDir = fork();
+    const deps = await realDeps({ env: merged, processEnv: own, forkDir, apiBase: "http://127.0.0.1:9" })(context());
+    const outcome = await deps.mechanic.run({ sessionId: "exp-1-change", prompt: "x", cwd: forkDir });
+    expect(outcome.ok).toBe(true); // TIRION_BIN from the settings file found the program
+    expect(JSON.parse(readFileSync(report, "utf8"))).toEqual({ own: "yes", fromFile: null, key: null, token: null, gh: null });
+  });
   it("keep Tirion's result files in a folder git ignores", () => {
     const file = join("runs", "2026-12-19", "tirion", "exp-1-change.result.json");
     expect(() => execFileSync("git", ["check-ignore", "-q", file], { cwd: join(import.meta.dirname, ".."), env: gitHome })).not.toThrow();
@@ -266,18 +329,22 @@ describe("the real clients", () => {
 describe("--check", () => {
   let server: Server;
   let base = "";
-  let routes: Record<string, { status?: number; json?: unknown }> = {};
+  let routes: Record<string, { status?: number; json?: unknown; stream?: string }> = {};
   let methods: string[] = [];
+  let writes: string[] = [];
   let auth: (string | undefined)[] = [];
+  let keys: (string | string[] | undefined)[] = [];
 
   beforeAll(async () => {
     server = createServer((req, res) => {
       const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
       methods.push(req.method ?? "");
-      auth.push(req.headers.authorization);
+      if (req.method !== "GET") writes.push(`${req.method} ${path}`);
+      if (path === "/v1/messages") keys.push(req.headers["x-api-key"]);
+      else auth.push(req.headers.authorization);
       const route = routes[path] ?? { status: 404, json: { message: "Not Found" } };
-      res.writeHead(route.status ?? 200, { "content-type": "application/json" });
-      res.end(JSON.stringify(route.json ?? {}));
+      res.writeHead(route.status ?? 200, { "content-type": route.stream === undefined ? "application/json" : "text/event-stream" });
+      res.end(route.stream ?? JSON.stringify(route.json ?? {}));
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -285,7 +352,9 @@ describe("--check", () => {
   afterAll(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
+  // A stand-in for Anthropic's Messages API: the one short answer the check asks for, streamed as the real one does.
   const good = () => ({
+    "/v1/messages": { stream: anthropicStream("OK") },
     "/repos/kartikangiras/typeorm": { json: { permissions: { pull: true, push: true } } },
     "/repos/typeorm/typeorm": { json: { permissions: { pull: true, push: false, admin: false } } },
     "/api/components/show": { json: { component: { key: "kartikangiras_typeorm" } } },
@@ -299,7 +368,7 @@ describe("--check", () => {
       `#!/usr/bin/env node
 const args = process.argv.slice(2).join(" ");
 const fail = process.env.STAND_IN_FAIL;
-if (process.env.GITHUB_TOKEN) { console.log("TOKEN LEAKED"); process.exit(9); }
+if (process.env.GITHUB_TOKEN || process.env.FROM_ENV_FILE) { console.log("TOKEN LEAKED"); process.exit(9); }
 if (args === "--version") { if (fail === "version") { console.error("no such thing"); process.exit(3); } console.log("tirion 0.5.0 (stand-in)"); }
 else if (args === "vortex status") { if (fail === "vortex") { console.error("vortex is not running"); process.exit(4); } console.log("vortex: ready\\nmodels: 3"); }
 else process.exit(2);
@@ -309,11 +378,13 @@ else process.exit(2);
     return bin;
   }
   const settings = (extra: Record<string, string | undefined> = {}) =>
-    ({ OMEGA_MODEL: "anthropic:claude-sonnet-5-5", ANTHROPIC_API_KEY: KEY, GITHUB_TOKEN: TOKEN, TIRION_BIN: standIn(), PATH: process.env.PATH, ...extra }) as NodeJS.ProcessEnv;
+    ({ OMEGA_MODEL: "anthropic:claude-sonnet-5-5", ANTHROPIC_API_KEY: KEY, ANTHROPIC_BASE_URL: base, GITHUB_TOKEN: TOKEN, TIRION_BIN: standIn(), PATH: process.env.PATH, ...extra }) as NodeJS.ProcessEnv;
   const check = async (env: NodeJS.ProcessEnv, extra: { routes?: typeof routes; forkDir?: string } = {}) => {
     routes = extra.routes ?? good();
     methods = [];
+    writes = [];
     auth = [];
+    keys = [];
     const out = collect();
     const code = await main(["--", "--check"], { envFile: null, env, io: out.io, apiBase: base, sonarBase: base, forkDir: extra.forkDir ?? fork() });
     return { code, text: out.text(), lines: out.lines };
@@ -325,6 +396,7 @@ else process.exit(2);
     expect(result.lines).toEqual([
       "ok    OMEGA_MODEL is set",
       "ok    ANTHROPIC_API_KEY is set",
+      expect.stringMatching(/^ok    the model answered through the crew's provider \(cost \$0\.\d{5}\)$/),
       "ok    GITHUB_TOKEN is set",
       "info  MAX_JOBS=20 BUDGET_USD=15",
       "ok    tirion --version: tirion 0.5.0 (stand-in)",
@@ -335,8 +407,10 @@ else process.exit(2);
       "ok    SonarQube project kartikangiras_typeorm is reachable",
       "ok    every required check passed",
     ]);
-    expect(new Set(methods)).toEqual(new Set(["GET"])); // nothing is written
+    expect(writes).toEqual(["POST /v1/messages"]); // the one model call; nothing is written to GitHub
+    expect(methods.filter((m) => m === "GET").length).toBe(3);
     expect(auth.filter((a) => a !== undefined)).toEqual([`Bearer ${TOKEN}`, `Bearer ${TOKEN}`]); // SonarQube gets no token
+    expect(keys).toEqual([KEY]); // the model call carried the key, which is in this environment object and not in process.env
     expect(result.text).not.toContain(TOKEN);
     expect(result.text).not.toContain(KEY);
   });
@@ -352,13 +426,26 @@ else process.exit(2);
     expect(result.code).toBe(1);
     expect(result.text).toContain("FAIL  OMEGA_MODEL is not set (vendor:model)");
     expect(result.text).toContain("FAIL  GITHUB_TOKEN is not set");
-    expect(methods.filter((m) => m !== "GET")).toEqual([]);
+    expect(writes).toEqual([]); // no model, no model call; and no GitHub write, whatever is missing
     expect((await check(settings({ OMEGA_MODEL: "claude" }))).text).toContain("FAIL  OMEGA_MODEL must be vendor:model");
     expect((await check(settings({ ANTHROPIC_API_KEY: undefined }))).text).toContain("FAIL  ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN is not set (the model's key)");
     expect((await check(settings({ ANTHROPIC_API_KEY: undefined, ANTHROPIC_AUTH_TOKEN: "t" }))).code).toBe(0);
-    expect((await check(settings({ OMEGA_MODEL: "openai:gpt-5", OPENAI_API_KEY: "k" }))).text).toContain("ok    OPENAI_API_KEY is set");
-    expect((await check(settings({ OMEGA_MODEL: "google:gemini", GOOGLE_API_KEY: "k" }))).text).toContain("ok    GOOGLE_API_KEY is set");
     expect((await check(settings({ OMEGA_MODEL: "my-vendor:m" }))).text).toContain("MY_VENDOR_API_KEY is not set");
+    expect(keys).toEqual([]); // no key, no model call
+  });
+  it("names the key each vendor needs", () => {
+    expect(modelKeyNames("anthropic:claude-sonnet-5-5")).toEqual(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]);
+    expect(modelKeyNames("openai:gpt-5")).toEqual(["OPENAI_API_KEY"]);
+    expect(modelKeyNames("google:gemini")).toEqual(["GEMINI_API_KEY", "GOOGLE_API_KEY"]);
+    expect(modelKeyNames("my-vendor:m")).toEqual(["MY_VENDOR_API_KEY"]);
+  });
+  it("fails when the model call fails, without printing the key", async () => {
+    const refused = { ...good(), "/v1/messages": { status: 401, json: { type: "error", error: { type: "authentication_error", message: `invalid x-api-key ${KEY}` } } } };
+    const result = await check(settings(), { routes: refused });
+    expect(result.code).toBe(1);
+    expect(result.text).toMatch(/FAIL  the model call failed: /);
+    expect(result.text).not.toContain(KEY);
+    expect(keys).toEqual([KEY]);
   });
   it("fails when tirion does not run, and only reports when `vortex status` does not", async () => {
     const noVersion = await check({ ...settings(), STAND_IN_FAIL: "version" });
@@ -424,15 +511,36 @@ else process.exit(2);
     const missing = await check(settings(), { forkDir: join(tmp(), "nowhere") });
     expect(missing.text).toContain("is not a clone of kartikangiras/typeorm");
   });
-  it("reads the settings from the file, with the real environment on top", async () => {
+  it("reads the settings from the file, with the real environment on top, and proves the file's key reaches the model", async () => {
     routes = good();
+    keys = [];
+    vi.stubEnv("ANTHROPIC_API_KEY", undefined as unknown as string);
+    vi.stubEnv("ANTHROPIC_BASE_URL", undefined as unknown as string);
     const envFile = join(tmp(), "settings");
-    writeFileSync(envFile, `OMEGA_MODEL=anthropic:claude-sonnet-5-5\nANTHROPIC_API_KEY=${KEY}\nGITHUB_TOKEN=${TOKEN}\nMAX_JOBS=12\n`);
+    writeFileSync(envFile, `OMEGA_MODEL=anthropic:claude-sonnet-5-5\nANTHROPIC_API_KEY=${KEY}\nANTHROPIC_BASE_URL=${base}\nGITHUB_TOKEN=${TOKEN}\nMAX_JOBS=12\n`);
     const out = collect();
     const code = await main(["--check"], { envFile, env: { TIRION_BIN: standIn(), PATH: process.env.PATH, MAX_JOBS: "25" }, io: out.io, apiBase: base, sonarBase: base, forkDir: fork() });
     expect(code, out.text()).toBe(0);
     expect(out.text()).toContain("MAX_JOBS=25 BUDGET_USD=15");
+    expect(out.text()).toMatch(/ok    the model answered through the crew's provider/);
+    expect(keys).toEqual([KEY]); // the key and the base URL were only in the settings file, not in process.env
+    expect(process.env.ANTHROPIC_API_KEY).toBeUndefined();
     expect(out.text()).not.toContain(TOKEN);
     expect(out.text()).not.toContain(KEY);
+  });
+  it("gives tirion this process's environment and nothing from the settings file, and TIRION_BIN works from either", async () => {
+    routes = good();
+    const envFile = join(tmp(), "settings");
+    const bin = standIn();
+    writeFileSync(envFile, `FROM_ENV_FILE=only-in-the-file\nTIRION_BIN=${bin}\nOMEGA_MODEL=anthropic:claude-sonnet-5-5\nANTHROPIC_API_KEY=${KEY}\nANTHROPIC_BASE_URL=${base}\nGITHUB_TOKEN=${TOKEN}\n`);
+    const out = collect();
+    const own = { PATH: process.env.PATH }; // TIRION_BIN is only in the file here
+    expect(await main(["--check"], { envFile, env: own, io: out.io, apiBase: base, sonarBase: base, forkDir: fork() }), out.text()).toBe(0);
+    expect(out.text()).toContain("ok    tirion --version: tirion 0.5.0 (stand-in)");
+    expect(out.text()).not.toContain("TOKEN LEAKED"); // the stand-in exits 9 if it sees FROM_ENV_FILE or GITHUB_TOKEN
+    // The same value in the process's own environment does reach it (as when tirion is run by hand): the stand-in objects.
+    const leaked = collect();
+    expect(await main(["--check"], { envFile: null, env: { ...own, FROM_ENV_FILE: "x", TIRION_BIN: bin, OMEGA_MODEL: "anthropic:m", ANTHROPIC_API_KEY: KEY, ANTHROPIC_BASE_URL: base, GITHUB_TOKEN: TOKEN }, io: leaked.io, apiBase: base, sonarBase: base, forkDir: fork() })).toBe(1);
+    expect(leaked.text()).toContain("tirion --version failed (exit 9)");
   });
 });

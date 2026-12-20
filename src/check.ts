@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { callAgent, modelFromEnv } from "./agents.ts";
 import { FORK_DIR, FORK_URL, budgetFrom, maxJobsFrom } from "./config.ts";
 import { GITHUB_API, OWNER, REPO, SONARCLOUD, checkBase } from "./github/rest.ts";
 import { git } from "./git.ts";
@@ -13,7 +14,13 @@ export interface Io {
 }
 
 export interface CheckOptions {
+  /** This process's environment with the settings file on top: for our own use (GitHub, Omega's model). */
   env: NodeJS.ProcessEnv;
+  /**
+   * This process's own environment, as when Tirion is run by hand: what Tirion gets, minus the GitHub token. Nothing loaded
+   * from the settings file goes to Tirion, which signs in with its own stored credentials. Default process.env.
+   */
+  processEnv?: NodeJS.ProcessEnv;
   io: Io;
   fetch?: typeof fetch;
   /** For tests: a local server. The token goes to GitHub's API or to a loopback address only. */
@@ -50,6 +57,27 @@ async function program(bin: string, args: string[], env: NodeJS.ProcessEnv): Pro
   }
 }
 
+/**
+ * One very short call through the provider the crew builds (`modelFromEnv`, the one `realDeps` gives the agents): it proves the
+ * key reaches Omega from the settings file. Reports the cost; never the key (and `say` redacts every key in the environment).
+ */
+async function probeModel(env: NodeJS.ProcessEnv, say: (level: Level, text: string) => void): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const answer = await Promise.race([
+      callAgent(modelFromEnv(env), { name: "Check", instructions: "Answer with the single word OK." }, "ping"),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("no answer within 90 seconds")), 90_000);
+      }),
+    ]);
+    say("ok", `the model answered through the crew's provider (cost $${answer.costUsd.toFixed(5)})`);
+  } catch (error) {
+    say("FAIL", `the model call failed: ${(error as Error).message.slice(0, 300)}`);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const firstLines = (text: string, lines = 3): string => text.trim().split("\n").slice(0, lines).join(" | ").slice(0, 300);
 
 interface RepoAnswer {
@@ -79,8 +107,10 @@ export async function runCheck(options: CheckOptions): Promise<number> {
     say("ok", "OMEGA_MODEL is set");
     const names = modelKeyNames(model);
     const have = names.find((name) => env[name]?.trim());
-    if (have) say("ok", `${have} is set`);
-    else say("FAIL", `${names.join(" or ")} is not set (the model's key)`);
+    if (have) {
+      say("ok", `${have} is set`);
+      await probeModel(env, say);
+    } else say("FAIL", `${names.join(" or ")} is not set (the model's key)`);
   }
   const token = env.GITHUB_TOKEN?.trim();
   if (!token) say("FAIL", "GITHUB_TOKEN is not set");
@@ -93,10 +123,11 @@ export async function runCheck(options: CheckOptions): Promise<number> {
 
   // 2. Tirion.
   const bin = env.TIRION_BIN?.trim() || "tirion";
-  const version = await program(bin, ["--version"], env);
+  const own = options.processEnv ?? process.env;
+  const version = await program(bin, ["--version"], own);
   if (version.code === 0) say("ok", `tirion --version: ${firstLines(version.text, 1)}`);
   else say("FAIL", `tirion --version failed (exit ${version.code}): ${firstLines(version.text, 1)}`);
-  const vortex = await program(bin, ["vortex", "status"], env);
+  const vortex = await program(bin, ["vortex", "status"], own);
   say("info", `tirion vortex status (report only): exit ${vortex.code}: ${firstLines(vortex.text)}`);
 
   // 3. The checkout.
