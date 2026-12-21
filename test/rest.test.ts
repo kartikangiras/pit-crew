@@ -244,6 +244,18 @@ describe("the run list and a dispatch that may have worked", () => {
     expect(seen.map((s) => `${s.method} ${s.path}`)).toEqual([`GET ${R}/actions/workflows/tests.yml/runs`]);
     expect(seen[0]!.query.get("per_page")).toBe("100");
   });
+  it("reads the list again when asked for a fresh one, and not otherwise, within the 30 seconds", async () => {
+    on(`GET ${LIST}`, { json: { workflow_runs: [rawRun(1, "a")] } });
+    const gh = client();
+    await gh.findRunByLabel("a");
+    now += 5_000;
+    await gh.findRunByLabel("a");
+    expect(count(`GET ${LIST}`)).toBe(1);
+    on(`GET ${LIST}`, { json: { workflow_runs: [rawRun(1, "a"), rawRun(2, "b")] } });
+    expect(await gh.findRunByLabel("b")).toBeNull(); // the cached list does not have it yet
+    expect((await gh.findRunByLabel("b", { fresh: true }))?.id).toBe(2);
+    expect(count(`GET ${LIST}`)).toBe(2);
+  });
   it("does not dispatch again after a 5xx when the run exists: it waits 15 seconds and reads a fresh list", async () => {
     on(post, { status: 502, body: "bad gateway" });
     on(`GET ${LIST}`, { json: { workflow_runs: [rawRun(31, "exp-001/new-1")] } });

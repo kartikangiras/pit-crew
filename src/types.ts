@@ -37,7 +37,8 @@ export interface GateResult {
 
 /** Everything Pit Crew asks of GitHub. The real client may only write to the fork. */
 export interface GitHubPort {
-  findRunByLabel(label: string): Promise<RunInfo | null>;
+  /** The newest run with this label. `fresh` reads the run list again instead of using a list read in the last 30 seconds. */
+  findRunByLabel(label: string, options?: { fresh?: boolean }): Promise<RunInfo | null>;
   dispatch(request: { ref: string; only: string; label: string }): Promise<void>;
   getRun(id: number): Promise<RunInfo>;
   listJobs(runId: number): Promise<JobInfo[]>;
