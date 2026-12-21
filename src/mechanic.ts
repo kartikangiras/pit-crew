@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { TransientError } from "./transient.ts";
-import { readJson, sleep } from "./util.ts";
+import { readJson, sleep, stderrSummary } from "./util.ts";
 
 export interface TirionLaunch {
   sessionId: string;
@@ -26,6 +26,8 @@ export interface TirionLauncher {
 export interface TirionResult {
   exit_code?: number;
   outcome?: { status?: string };
+  /** Why the session ended, such as `permission_fail`. */
+  exit_classification?: string;
   tools?: { calls?: number; successes?: number; errors?: number; denials?: number };
   usage?: { turn?: { estimated_usd_micros?: number | null } };
 }
@@ -60,12 +62,31 @@ export const GROUND_RULES = [
   "Make the change with your edit tools only, in the files the task needs (find them by reading and searching), and nothing else.",
   "Do not run pnpm, npm, npx, node, git or any build, test, install or network command, and do not delete files:",
   "the crew commits, pushes and runs CI on GitHub, which is where the change is tested.",
-  "Reading and searching files is fine.",
+  "Read and search with the file tools rather than the shell.",
+  "If the shell is needed, use only plain read-only commands, with no $(...), backticks, eval, xargs or interpreters.",
   "When the edit is made, stop and say which files you changed.",
 ].join("\n");
 
 /** The prompt Tirion gets: the ground rules, then the task text. */
 export const withGroundRules = (task: string): string => `${GROUND_RULES}\n\nTask:\n${task}`;
+
+/** Said when the same session is resumed after the permission policy refused one of its requests. */
+export const RESUME_NOTICE = [
+  "A request of yours was refused by the permission policy (for example a shell command with $(...) or backticks, a pipe into an interpreter, or any command that is not plain and read-only).",
+  "Do the task with the edit and file tools only, and without that kind of command. The ground rules and the full task follow again.",
+].join("\n");
+
+/** The prompt of the one resume: the notice, then the ground rules and the full task. */
+export const resumePrompt = (task: string): string => `${RESUME_NOTICE}\n\n${withGroundRules(task)}`;
+
+/** What Tirion's own result file says about why it ended, when it says. `permission_fail`: a request was refused under fail-on-ask. */
+export const PERMISSION_FAIL = "permission_fail";
+
+/** The refusal as Tirion words it on stderr, for when there is no result file to say so. */
+function saysPermissionRefused(text: string): boolean {
+  const lower = text.toLowerCase();
+  return lower.includes("requested permission") || lower.includes("explicit non-interactive choice") || lower.includes("fail-on-ask");
+}
 
 export const ANOTHER_PROCESS = /runs in another Tirion process/i;
 
@@ -95,14 +116,22 @@ export class Mechanic {
     const resultFile = this.resultFile(task.sessionId);
     const started = this.options.now();
     let retries = 0;
+    // One resume at most, in the same session. The result file is what a restart sees: if it says the permission policy
+    // refused a request and the work is not done, the resume is the next launch, and a second refusal is final.
+    let resumed = false;
+    let prompt = withGroundRules(task.prompt);
     for (;;) {
       const done = this.readResult(task.sessionId, resultFile);
       if (done !== null) return done;
-      const exit = await this.launcher.launch({ ...task, prompt: withGroundRules(task.prompt), resultFile });
+      if (!resumed && this.classification(resultFile) === PERMISSION_FAIL) {
+        resumed = true;
+        prompt = resumePrompt(task.prompt);
+      }
+      const exit = await this.launcher.launch({ ...task, prompt, resultFile });
       if (exit.exitCode === 0) {
         const result = this.readResult(task.sessionId, resultFile);
         if (result !== null) return result;
-        const said = exit.stderr.trim().slice(-300); // the launcher has already redacted it
+        const said = stderrSummary(exit.stderr); // the launcher has already redacted it
         return this.failed(task.sessionId, `Tirion exited 0 but its result file ${resultFile} does not say completed${said ? `; stderr ended: ${said}` : ""}`);
       }
       if (exit.exitCode === 1 && ANOTHER_PROCESS.test(`${exit.stderr}\n${exit.stdout}`)) {
@@ -111,17 +140,35 @@ export class Mechanic {
         await this.options.sleep(this.options.pollMs);
         continue;
       }
+      if (exit.exitCode === 1 && this.refusedByPermission(resultFile, exit)) {
+        const said = stderrSummary(exit.stderr);
+        if (resumed) return this.failed(task.sessionId, `Tirion exited 1: ${said} (the permission policy refused a request again after the session was resumed once)`);
+        resumed = true;
+        prompt = resumePrompt(task.prompt);
+        continue;
+      }
       if (exit.exitCode === 75) {
         if (retries >= this.options.maxRetries) {
           // Not a verdict on the work: the experiment's step is repeated from its checkpoint, and this session continues.
-          throw new TransientError(`Tirion exited 75 (the model connection was lost) ${retries + 1} times: ${exit.stderr.trim().slice(-300)}`);
+          throw new TransientError(`Tirion exited 75 (the model connection was lost) ${retries + 1} times: ${stderrSummary(exit.stderr)}`);
         }
         retries++; // the model connection dropped; safe to repeat
         continue;
       }
       if (exit.exitCode === 143) return this.failed(task.sessionId, "Tirion ran out of time");
-      return this.failed(task.sessionId, `Tirion exited ${exit.exitCode}: ${exit.stderr.trim().slice(-300)}`);
+      return this.failed(task.sessionId, `Tirion exited ${exit.exitCode}: ${stderrSummary(exit.stderr)}`);
     }
+  }
+
+  private classification(resultFile: string): string | undefined {
+    return existsSync(resultFile) ? readJson<TirionResult>(resultFile)?.exit_classification : undefined;
+  }
+
+  /** The result file's `exit_classification` when it has one; otherwise what stderr says. */
+  private refusedByPermission(resultFile: string, exit: TirionExit): boolean {
+    const classification = this.classification(resultFile);
+    if (classification !== undefined) return classification === PERMISSION_FAIL;
+    return saysPermissionRefused(`${exit.stderr}\n${exit.stdout}`);
   }
 
   /**
