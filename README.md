@@ -51,6 +51,19 @@ opens a pull request. Nothing merges until the pull request's `pit-crew-gate` ch
 passes; findings go back to Tirion to fix (twice at most). After the gate the change is timed on GitHub's machines, the
 Inspector tries to prove it a cheat, and only a change that passes all of that is merged.
 
+Details that the first real night (20-21 December 2026) settled:
+
+- Every task Tirion gets starts with the same ground rules (edit tools only, no commands, read with the file tools). If its
+  permission policy refuses a request anyway, the same session is resumed once with a note saying so; a second refusal is final.
+- TypeORM's `all-passed` job only repeats the other jobs' results, so it does not make a run "no result" while another job of
+  the run failed. When a run is no result, the message names the job and the step that made it so.
+- A pipeline change is inspected against a fresh whole-pipeline run of master (`<id>/pipeline-old`), because GitHub deletes
+  the baseline runs' coverage artifacts after a day. Its timing is still judged against the baseline median.
+- A dispatched run gets 6 minutes to show up in the run list, then the list is read fresh once more before the run is
+  dispatched again, so one label never has two runs.
+- If the Reporter's report is refused, the refused text is kept as `runs/<date>/morning.refused.md` with the reasons, and the
+  plain report is written.
+
 ## Run it
 
 ```sh
