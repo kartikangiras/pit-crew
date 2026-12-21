@@ -179,18 +179,26 @@ export async function writeMorning(options: MorningOptions): Promise<{ source: "
   if (options.reporter && !options.overBudget) {
     const before = options.reporter.costUsd;
     let problem: string | undefined;
+    let refused: string | null = null;
     for (let attempt = 1; attempt <= 2 && text === null; attempt++) {
       try {
         const written = await options.reporter.write(factsText(facts), problem);
         const problems = reportProblems(written, facts);
         if (problems.length === 0) text = written;
-        else problem = problems.join("; ");
+        else {
+          problem = problems.join("; ");
+          refused = written;
+        }
       } catch (error) {
         options.log(`the Reporter's model call failed (${(error as Error).message}); writing the plain report`);
         break;
       }
     }
-    if (text === null && problem !== undefined) options.log(`the Reporter's report was refused (${problem}); writing the plain report`);
+    if (text === null && problem !== undefined) {
+      options.log(`the Reporter's report was refused (${problem}); writing the plain report`);
+      // Keep what it wrote (the last try) beside the report, with the reasons, so a person can see why it was refused.
+      if (refused !== null) writeTextAtomic(join(options.dir, "morning.refused.md"), `Refused because: ${problem}\n\n---\n\n${refused.trimEnd()}\n`);
+    }
     options.ledger.record("night/reporter", options.reporter.costUsd - before, "omega");
   } else if (options.reporter) {
     options.log("the spending limit is reached; writing the plain report without a model call");

@@ -29,13 +29,17 @@ export interface AgentCall {
 /** Run one Omega agent once and say what it cost. */
 export async function callAgent(
   model: AgentModel,
-  spec: { name: string; instructions: string; tools?: ReturnType<typeof tool>[] },
+  spec: { name: string; instructions: string; tools?: ReturnType<typeof tool>[]; maxOutputTokens?: number },
   input: string,
 ): Promise<AgentCall> {
   const result = await runAgent(
     { name: spec.name, instructions: spec.instructions, model: model.id, tools: spec.tools ?? [] },
     input,
-    model.providers ? { providers: model.providers } : {},
+    {
+      ...(model.providers ? { providers: model.providers } : {}),
+      // An explicit allowance for the answer: without one the provider's own default cuts a long answer part-way.
+      ...(spec.maxOutputTokens === undefined ? {} : { run: { modelSettings: { maxOutputTokens: spec.maxOutputTokens } } }),
+    },
   );
   const usage = result.usage;
   const tokens = (usage?.inputTokens ?? 0) * 3e-6 + (usage?.outputTokens ?? 0) * 15e-6;
@@ -259,6 +263,12 @@ The line in the facts that begins "Stage time", "Nothing was kept" or "The night
 Use these sections, in this order: "# Morning report" with the headline first (stage time before and after), "## Experiments" (each with its verdict, the reason and its links: pull request, runs, Inspector checks),
 "## Needs you (YOUR CALL)", "## Thrown out and why", "## Spending". If a section has nothing in it, say so in one line.`;
 
+/**
+ * The most tokens the Reporter's answer may have. A long night's report (twenty experiments, each with its links and checks)
+ * runs to well over the few thousand tokens a provider allows by default, and a report cut part-way is refused.
+ */
+export const REPORTER_MAX_OUTPUT_TOKENS = 32_000;
+
 /** Anything that can turn the night's facts into a report; the Reporter is one, the tests have another. */
 export interface ReportSource {
   /** Write the report for these facts. `problem` names what was wrong with the last try, if any. */
@@ -278,7 +288,7 @@ export class Reporter implements ReportSource {
   async write(facts: string, problem?: string): Promise<string> {
     const call = await callAgent(
       this.model,
-      { name: "Reporter", instructions: REPORTER_INSTRUCTIONS },
+      { name: "Reporter", instructions: REPORTER_INSTRUCTIONS, maxOutputTokens: REPORTER_MAX_OUTPUT_TOKENS },
       `FACTS:\n${facts}${problem ? `\n\nYour last report was refused: ${problem}\nWrite it again.` : ""}`,
     );
     this.costUsd += call.costUsd;

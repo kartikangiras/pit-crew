@@ -344,8 +344,8 @@ export class GitHubRest implements GitHubPort {
     return found;
   }
 
-  async findRunByLabel(label: string): Promise<RunInfo | null> {
-    await this.refreshRuns();
+  async findRunByLabel(label: string, options: { fresh?: boolean } = {}): Promise<RunInfo | null> {
+    await this.refreshRuns(options.fresh === true);
     return this.newestWithLabel(label);
   }
 
@@ -368,7 +368,7 @@ export class GitHubRest implements GitHubPort {
    *
    * The Timekeeper adds to this on a restart: it writes `dispatch:<label>` before it calls us, so a process that is killed
    * and started again looks for the label first and dispatches again only when the intent is older than `visibleWithinMs`
-   * (3 minutes in the real config) and still no run has the label. Two checks, one rule: look for the label before you dispatch.
+   * (6 minutes in the real config) and still no run has the label. Two checks, one rule: look for the label before you dispatch.
    */
   async dispatch(request: { ref: string; only: string; label: string }): Promise<void> {
     const path = `${this.repoPath}/actions/workflows/tests.yml/dispatches`;

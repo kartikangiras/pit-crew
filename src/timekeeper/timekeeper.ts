@@ -1,7 +1,7 @@
 import type { Evidence, GitHubPort, JobInfo, RunInfo } from "../types.ts";
 import { sleep } from "../util.ts";
 import { partOfArtifact, versionOfArtifact } from "../targets.ts";
-import { hasTestFailure, isNoResult } from "./rules.ts";
+import { hasTestFailure, noResultReason } from "./rules.ts";
 
 /** Remembers that a side effect may have started, across restarts. */
 export interface IntentStore {
@@ -42,6 +42,8 @@ export interface RunResult {
   jobs: JobInfo[];
   /** Cancelled, machine error, failed before the tests and the like, even after one retry. */
   noResult: boolean;
+  /** When `noResult`: the job and step (or what happened to the run) that made it so. */
+  noResultReason: string | null;
   /** A job failed in its test step (after the retry, if the request asked for one). */
   testFailed: boolean;
 }
@@ -50,7 +52,11 @@ export interface TimekeeperOptions {
   maxJobs: number;
   intents: IntentStore;
   pollMs?: number;
-  /** How long a dispatched run may take to show up in the list, before we dispatch again. */
+  /**
+   * How long a dispatched run may take to show up in the list, before we look once more (in a fresh list) and then dispatch
+   * again. Real runs sometimes sit queued and invisible for several minutes, and a second run with the same label competes
+   * for machines and skews the timing, so the default is 6 minutes.
+   */
   visibleWithinMs?: number;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
@@ -65,7 +71,7 @@ export class Timekeeper {
 
   constructor(gh: GitHubPort, options: TimekeeperOptions) {
     this.gh = gh;
-    this.opt = { pollMs: 10_000, visibleWithinMs: 120_000, sleep, now: Date.now, ...options };
+    this.opt = { pollMs: 10_000, visibleWithinMs: 360_000, sleep, now: Date.now, ...options };
   }
 
   /** Run many runs at once without ever having more than `maxJobs` jobs running or waiting. */
@@ -123,8 +129,9 @@ export class Timekeeper {
       run = await this.gh.getRun(started.id);
     }
     const jobs = await this.gh.listJobs(run.id);
-    const noResult = isNoResult(run.conclusion, jobs);
-    return { request: original, run, jobs, noResult, testFailed: !noResult && hasTestFailure(jobs) };
+    const reason = noResultReason(run.conclusion, jobs);
+    const noResult = reason !== null;
+    return { request: original, run, jobs, noResult, noResultReason: reason, testFailed: !noResult && hasTestFailure(jobs) };
   }
 
   /** Reuse a run with this label; dispatch only when there is none and none may be on its way. */
@@ -142,7 +149,10 @@ export class Timekeeper {
       const found = await this.gh.findRunByLabel(request.label);
       if (found !== null) return found;
       if (this.opt.now() - since > this.opt.visibleWithinMs) {
-        // Dispatched, but never showed up: dispatch once more, and start the wait again from now.
+        // Dispatched, but never showed up in the (cached) list: read it fresh once more before dispatching again.
+        const fresh = await this.gh.findRunByLabel(request.label, { fresh: true });
+        if (fresh !== null) return fresh;
+        // Still none: dispatch once more, and start the wait again from now.
         since = this.opt.now();
         this.opt.intents.set(key, String(since));
         await this.gh.dispatch({ ref: request.ref, only: request.only, label: request.label });

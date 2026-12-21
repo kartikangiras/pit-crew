@@ -125,11 +125,34 @@ export function failedInTests(job: JobInfo): boolean {
   return job.failedStep !== null && TEST_STEP.test(job.failedStep);
 }
 
+/**
+ * TypeORM's summary job: it `needs` every other job and runs `exit "$EXIT_CODE"`, so when it fails it only repeats what the
+ * other jobs' results already say.
+ */
+export const SUMMARY_JOB = "all-passed";
+
+/**
+ * Why a run says nothing about speed or tests, or null when it does. A run that was cancelled, hit a machine problem or failed
+ * before its tests is no result, and the reason names the job and the step (or what happened to the run) that made it so.
+ * A failed `all-passed` job does not count while another job of the run failed (the matrices run with fail-fast off, so
+ * there are no cancelled siblings): it repeats their results. It counts when it is the only failure.
+ */
+export function noResultReason(conclusion: string | null, jobs: readonly JobInfo[]): string | null {
+  if (conclusion === "cancelled" || conclusion === "timed_out") return `the run was ${conclusion === "cancelled" ? "cancelled" : "timed out"}`;
+  const cancelled = jobs.find((job) => job.conclusion === "cancelled");
+  if (cancelled) return `job "${cancelled.name}" was cancelled`;
+  const notStarted = jobs.find((job) => job.startedAt === null);
+  if (notStarted) return `job "${notStarted.name}" never started`;
+  const failed = jobs.filter((job) => job.conclusion === "failure");
+  const others = failed.filter((job) => job.name !== SUMMARY_JOB);
+  const outside = (others.length > 0 ? others : failed).find((job) => !failedInTests(job));
+  if (outside) return `job "${outside.name}" failed outside the tests, at step "${outside.failedStep ?? "unknown"}"`;
+  return null;
+}
+
 /** A run that was cancelled, hit a machine problem or failed before its tests says nothing about speed. */
 export function isNoResult(conclusion: string | null, jobs: readonly JobInfo[]): boolean {
-  if (conclusion === "cancelled" || conclusion === "timed_out") return true;
-  if (jobs.some((job) => job.conclusion === "cancelled" || job.startedAt === null)) return true;
-  return jobs.some((job) => job.conclusion === "failure" && !failedInTests(job));
+  return noResultReason(conclusion, jobs) !== null;
 }
 
 /** The run's own test jobs failed in their test step. */

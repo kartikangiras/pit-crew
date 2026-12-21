@@ -277,13 +277,43 @@ describe("Timekeeper", () => {
     await make(gh, 4, store).runMany([{ ref: "m", only: "x", label: "l", jobs: 1 }]);
     expect(f.dispatched).toEqual([]);
   });
-  it("dispatches again when a dispatched run never shows up", async () => {
+  it("dispatches again when a dispatched run never shows up, even in a fresh list", async () => {
     const f = fakeGitHub();
     const store = new Map([["dispatch:l", "0"]]);
     let calls = 0;
-    const gh = { ...f.gh, findRunByLabel: async (label: string) => (++calls < 3 ? null : { id: 5, label, ref: "m", url: "u", status: "completed", conclusion: "success" }) } as unknown as GitHubPort;
+    const fresh: boolean[] = [];
+    const gh = {
+      ...f.gh,
+      findRunByLabel: async (label: string, options?: { fresh?: boolean }) => {
+        fresh.push(options?.fresh === true);
+        return ++calls < 4 ? null : { id: 5, label, ref: "m", url: "u", status: "completed", conclusion: "success" };
+      },
+    } as unknown as GitHubPort;
     await make(gh, 4, store).runMany([{ ref: "m", only: "x", label: "l", jobs: 1 }]);
     expect(f.dispatched).toEqual(["l"]);
+    expect(fresh).toEqual([false, false, true, false]); // the fresh look comes right before the second dispatch
+  });
+  it("does not dispatch again when the fresh list has the run the cached one did not", async () => {
+    const f = fakeGitHub();
+    const store = new Map([["dispatch:l", "0"]]);
+    const gh = {
+      ...f.gh,
+      findRunByLabel: async (label: string, options?: { fresh?: boolean }) => (options?.fresh ? { id: 5, label, ref: "m", url: "u", status: "completed", conclusion: "success" } : null),
+    } as unknown as GitHubPort;
+    const [result] = await make(gh, 4, store).runMany([{ ref: "m", only: "x", label: "l", jobs: 1 }]);
+    expect(f.dispatched).toEqual([]);
+    expect(result!.run.id).toBe(5);
+  });
+  it("waits 6 minutes by default before it decides a dispatch never showed up", async () => {
+    const f = fakeGitHub();
+    let clock = 0;
+    const store = new Map([["dispatch:l", "0"]]);
+    const gh = { ...f.gh, findRunByLabel: async (label: string) => (f.dispatched.length === 0 ? null : { id: 5, label, ref: "m", url: "u", status: "completed", conclusion: "success" }) } as unknown as GitHubPort;
+    const tk = new Timekeeper(gh, { maxJobs: 4, intents: { get: (k) => store.get(k), set: (k, v) => void store.set(k, v) }, pollMs: 0, now: () => clock, sleep: async () => void (clock += 2 * 60_000) });
+    await tk.runMany([{ ref: "m", only: "x", label: "l", jobs: 1 }]);
+    // The polls are 2 minutes apart: at 2, 4 and 6 minutes the 6-minute wait is not over (it must be passed); at 8 it is.
+    expect(f.dispatched).toEqual(["l"]);
+    expect(store.get("dispatch:l")).toBe(String(8 * 60_000));
   });
 });
 

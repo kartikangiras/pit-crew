@@ -85,10 +85,12 @@ describe("when the night ends and how long an experiment takes", () => {
   });
   it("estimates an experiment from the calculator's stage, the gate and the timing rounds, plus 20%", () => {
     const config = { jobTable: () => [{ name: "tests-linux (22) / oracle", durationMs: 600_000 }] } as never;
-    // one 10-minute job: the stage takes 10 minutes. job change: 2+10+12+8 + 3*(10+3) = 71; pipeline: 32 + 3*13 + 13 = 84.
-    expect(estimateExperimentMs(config)).toBe(Math.ceil(84 * 60_000 * MARGIN));
-    expect(estimateFinalMs(config)).toBe(Math.ceil(FINAL_RUNS * 13 * 60_000 * MARGIN));
-    expect(PICK_MS).toBe(120_000);
+    // One 10-minute job: the stage takes 10 minutes, a whole-pipeline run 11 (PIPELINE_EXTRA_MS is 1).
+    // Job change: pick 1 + change 3 + gate 4, two rounds of (10 + 3 queue), one planted bug 10 = 44.
+    // Pipeline change: 8 + four whole-pipeline runs of 11 (master, then three) + a planted bug's run of 11 and a minute of Tirion = 64.
+    expect(estimateExperimentMs(config)).toBe(Math.ceil(64 * 60_000 * MARGIN));
+    expect(estimateFinalMs(config)).toBe(Math.ceil(FINAL_RUNS * 11 * 60_000 * MARGIN));
+    expect(PICK_MS).toBe(60_000);
     const real = { jobTable } as never;
     expect(estimateExperimentMs(real)).toBeGreaterThan(estimateFinalMs(real));
   });

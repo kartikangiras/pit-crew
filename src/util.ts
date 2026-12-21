@@ -40,6 +40,44 @@ export function childPaths(args: { sessionId: string; stateDir: string; resultFi
 /** Orders strings by their characters' code units, so `2026-12-20` and `exp-20261220-180430` sort as they always did. */
 export const byCode = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
+/** The first sentence of a text, on one line, at most `max` characters (cut with an ellipsis). The full text stays where it was written. */
+export function shortSummary(text: string, max = 160): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  const stop = flat.indexOf(". ");
+  const first = stop < 0 ? flat : flat.slice(0, stop + 1);
+  return first.length <= max ? first : `${first.slice(0, max - 1).trimEnd()}…`;
+}
+
+/** Whole lines, joined with " | ", that fit in `max` characters; from the start or the end. A single longer line is cut. */
+function fitLines(lines: string[], max: number, fromEnd: boolean): string {
+  const picked: string[] = [];
+  let used = 0;
+  for (const line of fromEnd ? [...lines].reverse() : lines) {
+    const extra = line.length + (picked.length > 0 ? 3 : 0);
+    if (used + extra > max) break;
+    picked.push(line);
+    used += extra;
+  }
+  if (picked.length === 0) {
+    const line = (fromEnd ? lines[lines.length - 1] : lines[0]) ?? "";
+    return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+  }
+  return (fromEnd ? picked.reverse() : picked).join(" | ");
+}
+
+/**
+ * What a program said on stderr, for an error message: the lines that begin with `error:` (at most `max` characters, whole
+ * lines), or, when there are none, the last lines that fit. Never a tail cut in the middle of a word.
+ */
+export function stderrSummary(stderr: string, max = 300): string {
+  const lines = stderr
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "");
+  const errors = lines.filter((line) => line.toLowerCase().startsWith("error:"));
+  return errors.length > 0 ? fitLines(errors, max, false) : fitLines(lines, max, true);
+}
+
 /** The values that must never be printed: the GitHub token and every key, token, secret or password in the environment. */
 export function secretsOf(env: NodeJS.ProcessEnv): string[] {
   return Object.entries(env)

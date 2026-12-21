@@ -124,7 +124,7 @@ export function realDeps(options: RealOptions): DepsFactory {
       // Tirion's result files go in runs/<date>/tirion, which git ignores. Tirion gets no GITHUB_TOKEN.
       // TIRION_BIN may come from either; Tirion's environment is this process's own, as when it is run by hand.
       mechanic: new Mechanic(new RealTirion({ bin: env.TIRION_BIN?.trim() || undefined, env: options.processEnv ?? process.env, secrets: secretsOf(env) }), { resultsDir: runDir.tirionDir(), pollMs: 15_000 }),
-      timekeeper: new Timekeeper(gh, { maxJobs: config.maxJobs, intents: store.runIntents(), pollMs: 15_000, visibleWithinMs: 180_000 }),
+      timekeeper: new Timekeeper(gh, { maxJobs: config.maxJobs, intents: store.runIntents(), pollMs: 15_000, visibleWithinMs: 360_000 }),
       analyst: new Analyst(model),
       inspector: new InspectorAgent(model),
       reporter: new Reporter(model),

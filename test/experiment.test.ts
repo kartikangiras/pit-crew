@@ -1,4 +1,5 @@
-import { rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { Experiment } from "../src/experiment.ts";
 import { PICK, createHarness, type Harness } from "../src/fakes/harness.ts";
@@ -129,7 +130,16 @@ describe("one experiment, start to finish, against a fake GitHub and a fake Tiri
     const record = await run(h);
     expect(record.verdict).toBe("KEPT");
     expect(record.rounds).toHaveLength(1);
-    expect(h.gh.events().filter((e) => e.startsWith("dispatch:exp-001/pipeline-"))).toHaveLength(3);
+    expect(h.gh.events().filter((e) => /^dispatch:exp-001\/pipeline-\d$/.test(e))).toHaveLength(3);
+    // The Inspector's old side is a fresh run of master, before the three new runs (not the baseline runs, whose coverage expires).
+    const events = h.gh.events();
+    expect(events.filter((e) => e === "dispatch:exp-001/pipeline-old")).toHaveLength(1);
+    expect(events.indexOf("dispatch:exp-001/pipeline-old")).toBeLessThan(events.indexOf("dispatch:exp-001/pipeline-1"));
+    expect(h.gh.dispatches().find((d) => d.label === "exp-001/pipeline-old")).toMatchObject({ ref: "master", only: "all" });
+    expect(record.rounds[0]!.oldRunIds).toHaveLength(1);
+    expect(record.rounds[0]!.oldRunIds[0]).not.toBe(baseline.run.id);
+    expect(record.rounds[0]!.runUrls).toHaveLength(4); // the master run first, so the report links it
+    expect(existsSync(join(h.runDir.root, "evidence", "exp-001", `round1-old-${record.rounds[0]!.oldRunIds[0]}-evidence.json`))).toBe(true);
     expect(h.gh.events().filter((e) => e.startsWith("dispatch:exp-001/time-"))).toHaveLength(0);
   });
 

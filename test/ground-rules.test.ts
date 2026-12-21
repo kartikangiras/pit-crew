@@ -34,7 +34,9 @@ describe("the ground rules", () => {
     expect(GROUND_RULES).toContain("no network and no installed packages");
     expect(GROUND_RULES).toContain("edit tools only");
     expect(GROUND_RULES).toContain("Do not run pnpm, npm, npx, node, git or any build, test, install or network command, and do not delete files");
-    expect(GROUND_RULES).toContain("Reading and searching files is fine.");
+    expect(GROUND_RULES).toContain("in the files the task needs (find them by reading and searching), and nothing else.");
+    expect(GROUND_RULES).toContain("Read and search with the file tools rather than the shell.");
+    expect(GROUND_RULES).toContain("If the shell is needed, use only plain read-only commands, with no $(...), backticks, eval, xargs or interpreters.");
     expect(GROUND_RULES).toContain("say which files you changed");
     expect(withGroundRules("Do X.")).toBe(`${GROUND_RULES}\n\nTask:\nDo X.`);
   });
@@ -56,9 +58,12 @@ describe("the ground rules", () => {
 describe("a Tirion refused a command", () => {
   it("still gives a clear problem", async () => {
     const message = "non-interactive prompt requested permission: NetCommand(pnpm install *)";
-    const mechanic = new Mechanic({ launch: async () => ({ exitCode: 1, stdout: "", stderr: message }) }, { resultsDir: "/nonexistent-results" });
+    let launches = 0;
+    const mechanic = new Mechanic({ launch: async () => (launches++, { exitCode: 1, stdout: "", stderr: message }) }, { resultsDir: "/nonexistent-results" });
     const outcome = await mechanic.run({ sessionId: "exp-1-plant", prompt: "x", cwd: "c" });
     expect(outcome.ok).toBe(false);
-    expect(outcome.problem).toBe(`Tirion exited 1: ${message}`);
+    // The session is resumed once (see permission-resume.test.ts); a second refusal is final and keeps Tirion's words.
+    expect(launches).toBe(2);
+    expect(outcome.problem).toBe(`Tirion exited 1: ${message} (the permission policy refused a request again after the session was resumed once)`);
   });
 });

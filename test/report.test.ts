@@ -1,9 +1,9 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { functionModel } from "@future-agi/omega-core/testing";
 import { afterEach, describe, expect, it } from "vitest";
-import { Analyst, Reporter, ideaKey, repeatProblem, validatePick, type AnalystContext, type ReportSource, type TriedIdea } from "../src/agents.ts";
+import { Analyst, REPORTER_MAX_OUTPUT_TOKENS, Reporter, callAgent, ideaKey, repeatProblem, validatePick, type AnalystContext, type ReportSource, type TriedIdea } from "../src/agents.ts";
 import { PICK, jobTable } from "../src/fakes/harness.ts";
 import { saveNight, type FinalRecord, type NightState } from "../src/night-state.ts";
 import { gatherFacts, headline, numbersIn, plainReport, reportProblems, writeMorning } from "../src/report.ts";
@@ -158,6 +158,29 @@ describe("the morning report", () => {
     expect(prompts[1]).toContain("these numbers are in no record: 4242");
     expect(messages[0]).toContain("the Reporter's report was refused");
     expect(readFileSync(join(n.dir, "morning.md"), "utf8")).not.toContain("4242");
+    // What the Reporter wrote is kept beside the plain report, with the reasons, so a person can see why it was refused.
+    const refused = readFileSync(join(n.dir, "morning.refused.md"), "utf8");
+    expect(refused.startsWith("Refused because: these numbers are in no record: 4242")).toBe(true);
+    expect(refused).toContain("Saved 4242 minutes.");
+  });
+  it("keeps a report that stopped part-way (a link missing) as morning.refused.md, and writes the plain one", async () => {
+    const n = night();
+    const facts = plainReport(gatherFacts(n.runsRoot, n.dir, n.state, 747_000));
+    const cut = facts.slice(0, Math.floor(facts.length / 2)); // the text stops mid-way, as at an output limit
+    const reporter: ReportSource = { costUsd: 0, write: async () => cut };
+    const result = await writeMorning({ runsRoot: n.runsRoot, dir: n.dir, baselineMs: 747_000, reporter, ledger: n.ledger, overBudget: false, log: () => {} });
+    expect(result.source).toBe("plain");
+    const refused = readFileSync(join(n.dir, "morning.refused.md"), "utf8");
+    expect(refused).toMatch(/^Refused because: .*(is missing)/);
+    expect(refused.trimEnd().endsWith(cut.trimEnd())).toBe(true);
+    expect(readFileSync(join(n.dir, "morning.md"), "utf8")).toBe(`${facts.trimEnd()}\n`);
+  });
+  it("writes no morning.refused.md when the report is accepted or the model call fails", async () => {
+    const n = night();
+    const facts = plainReport(gatherFacts(n.runsRoot, n.dir, n.state, 747_000));
+    await writeMorning({ runsRoot: n.runsRoot, dir: n.dir, baselineMs: 747_000, reporter: { costUsd: 0, write: async () => facts }, ledger: n.ledger, overBudget: false, log: () => {} });
+    await writeMorning({ runsRoot: n.runsRoot, dir: n.dir, baselineMs: 747_000, reporter: { costUsd: 0, write: async () => Promise.reject(new Error("overloaded")) }, ledger: n.ledger, overBudget: false, log: () => {} });
+    expect(existsSync(join(n.dir, "morning.refused.md"))).toBe(false);
   });
   it("accepts the second try when it is right", async () => {
     const n = night();
@@ -202,6 +225,23 @@ describe("the morning report", () => {
     expect(user).toContain("Your last report was refused: a number was wrong");
     expect(reporter.costUsd).toBeGreaterThanOrEqual(0);
     writeFileSync(join(n.dir, "x"), "");
+  });
+  it("gives the Reporter's call an explicit output allowance, and the others none", async () => {
+    const allowances: (number | undefined)[] = [];
+    const model = functionModel({
+      id: "fake-allowance",
+      respond: (request) => {
+        allowances.push(request.maxOutputTokens);
+        return "A report.";
+      },
+    });
+    const reporter = new Reporter({ id: model.id, providers: [model] });
+    expect(await reporter.write("FACTS")).toBe("A report.");
+    expect(allowances).toEqual([REPORTER_MAX_OUTPUT_TOKENS]);
+    expect(REPORTER_MAX_OUTPUT_TOKENS).toBeGreaterThanOrEqual(16_000);
+    expect(reporter.costUsd).toBeGreaterThanOrEqual(0); // the cost is still tracked
+    await callAgent({ id: model.id, providers: [model] }, { name: "Plain", instructions: "x" }, "hi");
+    expect(allowances[1]).toBeUndefined();
   });
 });
 
