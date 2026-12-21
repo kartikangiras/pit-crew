@@ -19,7 +19,7 @@ import type {
   RunInfo,
   Verdict,
 } from "./types.ts";
-import { sleep } from "./util.ts";
+import { shortSummary, sleep } from "./util.ts";
 
 export interface PitchSource {
   pick(context: AnalystContext): Promise<Pitch | null>;
@@ -498,6 +498,7 @@ export class Experiment {
     const target = this.targetOf(record, 1);
     const weight = this.d.config.jobsPerRun(target.only) * (pick.modification.split ?? 1);
     const avoid: string[] = [];
+    const stopped: string[] = [];
     let report: BugReport | null = null;
     for (let attempt = 1; attempt <= 2; attempt++) {
       const suffix = attempt === 1 ? "" : `-${attempt}`;
@@ -525,11 +526,14 @@ export class Experiment {
       await this.d.checkout.commitAndPush(bugBranch, `Planted bug (never merged)\n\nTirion-Session: ${sessionId}`);
       const [result] = await this.d.timekeeper.runMany([{ ref: bugBranch, only: target.only, label: `${id}/plant${suffix}`, jobs: weight }]);
       if (!result!.noResult) return { check: checkPlantedBug(result!.run.conclusion, result!.testFailed, result!.run.url), report, needsPerson: false };
-      const step = result!.jobs.find((job) => job.failedStep !== null)?.failedStep ?? result!.run.conclusion ?? "unknown";
-      avoid.push(`"${report.description}" failed before the tests ran, at step "${step}"; choose a bug that compiles and only breaks behaviour`);
+      // The job and step that made the run no result (outside the tests), not just the first failed step.
+      const why = result!.noResultReason ?? result!.run.conclusion ?? "unknown";
+      // The Inspector's prompt gets its own whole description; the record and the report get the short form.
+      avoid.push(`"${report.description}" failed before the tests ran (${why}); choose a bug that compiles and only breaks behaviour`);
+      stopped.push(`${report.file}: ${shortSummary(report.description)} (${why}; ${result!.run.url})`);
     }
     return {
-      check: { name: "planted-bug-caught", pass: false, detail: `neither planted bug reached the test step (${avoid.join("; ")})` },
+      check: { name: "planted-bug-caught", pass: false, detail: `neither planted bug reached the test step: ${stopped.join("; ")}` },
       report,
       needsPerson: true,
     };
