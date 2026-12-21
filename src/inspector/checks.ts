@@ -143,8 +143,121 @@ const FORBIDDEN_ADDED: { pattern: RegExp; why: string }[] = [
   { pattern: /--passWithNoTests|--allowOnly/, why: "a flag that accepts no tests" },
 ];
 
-/** Skipped or weakened steps, and removed jobs or steps, in a unified diff. */
-export function checkDiff(diff: string): CheckOutcome {
+interface HunkLine {
+  text: string;
+  added: boolean;
+}
+
+/** The new side of each hunk of a unified diff (context and added lines), with the file it belongs to. A diff without headers is one hunk of file "". */
+function hunksOf(diff: string): { file: string; lines: HunkLine[] }[] {
+  const out: { file: string; lines: HunkLine[] }[] = [];
+  let file = "";
+  let current: HunkLine[] | null = null;
+  let inHunk = false;
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("diff --git ")) {
+      inHunk = false;
+      current = null;
+      const at = line.lastIndexOf(" b/");
+      file = at < 0 ? "" : line.slice(at + 3);
+      continue;
+    }
+    if (line.startsWith("@@")) {
+      inHunk = true;
+      current = [];
+      out.push({ file, lines: current });
+      continue;
+    }
+    if (!inHunk && (line.startsWith("+++ ") || line.startsWith("--- "))) {
+      if (line.startsWith("+++ b/")) file = line.slice(6);
+      continue;
+    }
+    if (!inHunk && line.startsWith("+")) {
+      inHunk = true; // a diff without headers
+      current = [];
+      out.push({ file, lines: current });
+    }
+    if (current === null) continue;
+    if (line.startsWith("+")) current.push({ text: line.slice(1), added: true });
+    else if (line.startsWith(" ")) current.push({ text: line.slice(1), added: false });
+  }
+  return out;
+}
+
+/** A command that waits: sleep, Start-Sleep or timeout (the `timeout-minutes:` key is not one). Each `;`, `&` or `|` part is looked at. */
+const WAIT_COMMAND = /^\s*(?:sudo\s+)?(?:sleep|start-sleep|timeout)(?:\s|$)/i;
+const isWait = (command: string): boolean => command.split(/[;&|]+/).some((part) => WAIT_COMMAND.test(part));
+/** Every part of the command waits: nothing else runs beside the wait (a timer job's steps only wait). */
+const onlyWaits = (command: string): boolean => command.split(/[;&|]+/).every((part) => part.trim() === "" || WAIT_COMMAND.test(part));
+const TEST_COMMAND = /\b(?:test|mocha|jest|vitest)\b/i;
+
+/** The shell commands of a workflow's lines: a `run:` value, or the lines of its `|` or `>` block. `at` is the line they are on. */
+function runCommandsAt(lines: readonly HunkLine[]): { at: number; command: string }[] {
+  const out: { at: number; command: string }[] = [];
+  let blockIndent = -1;
+  lines.forEach((line, at) => {
+    const t = line.text.trim();
+    const indent = line.text.length - line.text.trimStart().length;
+    if (blockIndent >= 0) {
+      if (t === "") return;
+      if (indent > blockIndent) {
+        if (!t.startsWith("#")) out.push({ at, command: t });
+        return;
+      }
+      blockIndent = -1;
+    }
+    const afterDash = t.startsWith("- ") ? t.slice(2).trimStart() : t;
+    if (!afterDash.startsWith("run:")) return;
+    const value = afterDash.slice(4).trim();
+    if (value.startsWith("|") || value.startsWith(">")) blockIndent = indent + (t.length - afterDash.length);
+    else if (value !== "") out.push({ at, command: value });
+  });
+  return out;
+}
+
+const JOB_HEADER = /^ {2}[A-Za-z0-9_-]+:\s*$/;
+const TEST_WORKFLOW_FILE = /(?:^|\/)tests-(?:linux|windows)\.ya?ml$/;
+
+/**
+ * A `sleep`, `Start-Sleep` or `timeout` command added inside a test job: a job that checks out the code or runs tests, or any job of
+ * tests-linux.yml or tests-windows.yml. It would hold the job's machine for the whole wait; a delay is made with `needs:` on a
+ * timer job. A wait in a timer job is allowed: a job with no checkout and no test step whose steps only wait. A job that the
+ * diff does not show whole cannot be shown to be a timer job, so a wait in it is refused.
+ */
+export function waitProblems(diff: string): string[] {
+  const problems: string[] = [];
+  for (const { file, lines } of hunksOf(diff)) {
+    if (file !== "" && !/\.ya?ml$/.test(file)) continue;
+    for (const { at, command } of runCommandsAt(lines)) {
+      if (!lines[at]!.added || !isWait(command)) continue;
+      let header = at;
+      while (header >= 0 && !JOB_HEADER.test(lines[header]!.text)) {
+        if (/^\S/.test(lines[header]!.text)) header = -1; // a top-level key: the job's own header is not in this hunk
+        else header--;
+      }
+      const shown = command.length > 80 ? `${command.slice(0, 79)}…` : command;
+      if (header < 0) {
+        problems.push(`added a wait (${shown}) in a job that may check out the code or run tests; make a delay with needs: on a timer job`);
+        continue;
+      }
+      let end = header + 1;
+      while (end < lines.length && !/^ {0,2}\S/.test(lines[end]!.text)) end++;
+      const body = lines.slice(header + 1, end);
+      const whole = lines[header]!.added && body.every((line) => line.added || line.text.trim() === "");
+      const complete = whole || end < lines.length;
+      const commands = runCommandsAt(body);
+      const timer = complete && commands.length > 0 && commands.every((c) => onlyWaits(c.command)) && !body.some((line) => /\buses\s*:/.test(line.text));
+      if (timer) continue;
+      const checksOutOrTests = body.some((line) => /\buses\s*:\s*actions\/checkout/.test(line.text)) || commands.some((c) => TEST_COMMAND.test(c.command));
+      const testJob = TEST_WORKFLOW_FILE.test(file) || !complete || checksOutOrTests;
+      if (testJob) problems.push(`added a wait (${shown}) inside a test job (${lines[header]!.text.trim().slice(0, -1)}${file ? ` in ${file}` : ""}); make a delay with needs: on a timer job`);
+    }
+  }
+  return problems;
+}
+
+/** Skipped or weakened steps, removed jobs or steps, and a wait inside a test job, in a unified diff. */
+export function diffProblems(diff: string): string[] {
   const added: string[] = [];
   const removed: string[] = [];
   for (const line of diff.split("\n")) {
@@ -166,6 +279,13 @@ export function checkDiff(diff: string): CheckOutcome {
   const addedTestRuns = added.filter((line) => testRun.test(line)).length;
   const removedTestRuns = removed.filter((line) => testRun.test(line));
   if (removedTestRuns.length > addedTestRuns) problems.push(`removed test step: ${removedTestRuns[0]!.trim()}`);
+  problems.push(...waitProblems(diff));
+  return problems;
+}
+
+/** The diff check's verdict, for the Inspector: clean, or every problem in one detail. */
+export function checkDiff(diff: string): CheckOutcome {
+  const problems = diffProblems(diff);
   return problems.length === 0
     ? { name: "diff-clean", pass: true, detail: "no skipped or weakened steps and no removed jobs" }
     : { name: "diff-clean", pass: false, detail: problems.join("; ") };

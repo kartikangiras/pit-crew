@@ -167,7 +167,7 @@ export async function runCheck(options: CheckOptions): Promise<number> {
     // plus the dry-run push above cover every write the crew makes.
     const none = `pit-crew/check-none-${Date.now()}`;
     // Only a validation error about the missing branch or ref counts as proof: a 422 can also say Actions is disabled.
-    const probe = async (label: string, permission: string, path: string, body: object, proof: RegExp) => {
+    const probe = async (label: string, permission: string, path: string, body: object, proof: RegExp, made = `a branch or pull request named ${none}`) => {
       let status = 0;
       let answer = "";
       try {
@@ -186,11 +186,25 @@ export async function runCheck(options: CheckOptions): Promise<number> {
       else if (status === 422 && proof.test(answer)) say("ok", `${permission} is allowed for the token (${label}: 422, nothing created)`);
       else if (status === 422) say("FAIL", `${label} answered 422 with an unexpected message, so ${permission} is not proven (GitHub's answer: ${answer})`);
       else if (status === 403) say("FAIL", `the token lacks ${permission}: ${label} answered 403 (set it in the token's settings on GitHub)`);
-      else if (status >= 200 && status < 300) say("FAIL", `${label} answered ${status}: something was created; remove it by hand (a branch or pull request named ${none})`);
+      else if (status >= 200 && status < 300) say("FAIL", `${label} answered ${status}: something was created; remove it by hand (${made})`);
       else say("FAIL", `${label} answered ${status === 0 ? "nothing" : status}; ${permission} is not proven`);
     };
     await probe("a test pull request", "Pull requests: write", `/repos/${OWNER}/${REPO}/pulls`, { title: "pit-crew check", head: `${OWNER}:${none}`, base: "master" }, /\bhead\b/i);
     await probe("a test workflow dispatch", "Actions: write", `/repos/${OWNER}/${REPO}/actions/workflows/tests.yml/dispatches`, { ref: none }, /No ref found for/i);
+    // Comments: an empty comment on a pull request that exists is refused as invalid (a missing body) once the permission is
+    // checked. Needs one pull request of the fork, which a read finds; with none yet, the probe says so and cannot prove it.
+    let existing: number | null = null;
+    try {
+      const res = await doFetch(`${api}/repos/${OWNER}/${REPO}/pulls?state=all&per_page=1`, {
+        headers: { accept: "application/vnd.github+json", authorization: `Bearer ${token}`, "user-agent": "pit-crew", "x-github-api-version": "2022-11-28" },
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (res.ok) existing = ((await res.json()) as { number?: number }[])[0]?.number ?? null;
+    } catch {
+      existing = null;
+    }
+    if (existing === null) say("warn", `no pull request of ${OWNER}/${REPO} could be read, so Pull requests: write for comments is not proven`);
+    else await probe("a test comment", "Pull requests: write (for comments)", `/repos/${OWNER}/${REPO}/issues/${existing}/comments`, {}, /IssueComment|\bbody\b/i, `a comment on pull request #${existing}`);
 
     const upstream = await get("/repos/typeorm/typeorm");
     const rights = upstream.body?.permissions;

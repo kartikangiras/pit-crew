@@ -68,5 +68,8 @@ was done twice:
   (`git log --all --grep "Tirion-Session: <session id>"` in `.work/fork`).
 - `runs/<date>/tirion/` holds one `<session>.result.json` per session.
 
-A permanent error (for example a 403 about the token's permissions) stops the night with the message; fix the cause and run the
-same command: the night resumes with its first end time (up to 12 hours after it).
+A permanent error (for example a 403 about the token's permissions) is logged and waited out for 15 minutes, again and again, until
+the end time: fix the cause meanwhile and the night carries on from the checkpoint. If it is still there at the end, the night stops
+with the message; run the same command and it resumes with its first end time (up to 12 hours after it). The re-measuring runs of
+master (`night-<date>/remeasure-<n>`) are found again by their labels like every other run, and the comments on pull requests carry
+a hidden marker, so a kill never repeats either.

@@ -67,6 +67,20 @@ export const GROUND_RULES = [
   "When the edit is made, stop and say which files you changed.",
 ].join("\n");
 
+/**
+ * Added to the change and fix tasks whenever the pick delays jobs. A sleep inside a job holds that job's machine for the whole
+ * wait, and the crew rejects it before the gate.
+ */
+export const DELAY_NOTE = [
+  "How to delay a job: only by making it depend (`needs:`) on a short timer job, a separate job that only waits (no checkout, no test step, steps that only wait).",
+  "Never put sleep, Start-Sleep or timeout inside a job that checks out the code or runs tests: it would hold that job's machine for the whole wait.",
+  "TypeORM's test jobs are matrix calls of reusable workflows, so delaying some matrix entries means giving them their own call, with its own `needs:`.",
+].join("\n");
+
+/** The task text for a pick: its prompt, and the delay note when it delays jobs. */
+export const taskFor = (pick: { prompt: string; modification?: { readyAfterMs?: number } }): string =>
+  (pick.modification?.readyAfterMs ?? 0) > 0 ? `${pick.prompt}\n\n${DELAY_NOTE}` : pick.prompt;
+
 /** The prompt Tirion gets: the ground rules, then the task text. */
 export const withGroundRules = (task: string): string => `${GROUND_RULES}\n\nTask:\n${task}`;
 

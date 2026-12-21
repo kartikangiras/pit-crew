@@ -133,6 +133,8 @@ export interface HarnessOptions {
   /** Tirion's sessions work until this file exists. */
   tirionHoldFile?: string;
   visibleAfterMs?: number;
+  /** How long the Timekeeper waits for a dispatched run to show up before it dispatches again. Default 4000 ms. */
+  visibleWithinMs?: number;
   plan?: (context: RunContext) => Promise<FakeRunPlan>;
   model?: AgentModel;
   budgetUsd?: number;
@@ -182,7 +184,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     maxJobs: 20,
     intents: store.runIntents(),
     pollMs: 0,
-    visibleWithinMs: 4000, // a restart waits this long for a run that may be on its way, then dispatches again
+    visibleWithinMs: options.visibleWithinMs ?? 4000, // a restart waits this long for a run that may be on its way, then dispatches again
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, 2))),
   });
   const config: ExperimentConfig = {

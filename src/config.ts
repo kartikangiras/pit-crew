@@ -109,7 +109,7 @@ export function historyLines(runsRoot: string): string[] {
 export const BACKLOG = [
   "Split oracle into two parts",
   "Split sap into two parts",
-  "Start the long jobs first: the quick ones (such as lint) wait a little so that Oracle and SAP take the machines first",
+  "Start the long jobs first: the quick ones (such as lint) wait a little so that Oracle and SAP take the machines first. A job is delayed only by making it depend (needs:) on a short timer job (a separate job that only waits); never a sleep inside the job. TypeORM's test jobs are matrix calls of reusable workflows, so delaying some matrix entries means giving them their own call. Set delayVia: needs",
   "Cut SAP's 4-minute start-up wait",
   "Split mssql into two parts",
   "Rebalance CockroachDB's 6 parts",

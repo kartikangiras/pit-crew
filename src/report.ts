@@ -1,9 +1,10 @@
 import { join } from "node:path";
 import type { ReportSource } from "./agents.ts";
-import { loadNight, type FinalRecord, type NightState } from "./night-state.ts";
+import { existsSync, readFileSync } from "node:fs";
+import { loadNight, remeasureFile, type FinalRecord, type MasterRun, type NightState, type RemeasureRecord } from "./night-state.ts";
 import { CostLedger, RunDir } from "./store.ts";
 import type { CheckOutcome, ExperimentRecord } from "./types.ts";
-import { formatDuration, readJson, writeTextAtomic } from "./util.ts";
+import { formatDuration, median, readJson, writeTextAtomic } from "./util.ts";
 
 export interface ExperimentFacts {
   id: string;
@@ -22,6 +23,13 @@ export interface NightFacts {
   date: string;
   startedAt: string;
   endsAt: string;
+  /** When the night's work ended, and how long the night ran; null when it did not get that far. */
+  finishedAt: string | null;
+  ranMs: number | null;
+  /** Heartbeat lines in the night's log. */
+  heartbeats: number;
+  /** The runs that re-measured master with the time left after the comparison, and their median. */
+  remeasure: { runs: MasterRun[]; medianMs: number | null };
   stopReason: string | null;
   fatal: string | null;
   baselineMs: number;
@@ -32,6 +40,22 @@ export interface NightFacts {
 
 const usd = (value: number): string => `$${value.toFixed(2)}`;
 const seconds = (ms: number): string => `${Math.round(ms / 1000)}s`;
+
+/** The heartbeat lines of the night's log. A line torn by a kill is not counted. */
+function countHeartbeats(dir: string): number {
+  const file = join(dir, "log.jsonl");
+  if (!existsSync(file)) return 0;
+  let count = 0;
+  for (const line of readFileSync(file, "utf8").split("\n")) {
+    try {
+      const event = JSON.parse(line) as { experiment?: string; step?: string };
+      if (event.experiment === "night" && event.step === "heartbeat") count++;
+    } catch {
+      // an empty or torn line
+    }
+  }
+  return count;
+}
 
 /** Everything the report says comes from here: the night's saved files and the experiments' saved records. Nothing from memory. */
 export function gatherFacts(runsRoot: string, dir: string, state: NightState, baselineMs: number): NightFacts {
@@ -52,10 +76,16 @@ export function gatherFacts(runsRoot: string, dir: string, state: NightState, ba
     });
   }
   const ledger = new CostLedger(new RunDir(dir), state.budgetUsd);
+  const remeasured = readJson<RemeasureRecord>(remeasureFile(dir))?.runs ?? [];
+  const times = remeasured.flatMap((run) => (run.usable && run.stageMs !== null ? [run.stageMs] : []));
   return {
     date: state.date,
     startedAt: state.startedAt,
     endsAt: state.endsAt,
+    finishedAt: state.finishedAt ?? null,
+    ranMs: state.finishedAt ? Date.parse(state.finishedAt) - Date.parse(state.startedAt) : null,
+    heartbeats: countHeartbeats(dir),
+    remeasure: { runs: remeasured, medianMs: times.length > 0 ? median(times) : null },
     stopReason: state.stopReason ?? null,
     fatal: state.fatal ?? null,
     baselineMs,
@@ -71,6 +101,11 @@ export function headline(facts: NightFacts): string {
   const final = facts.final;
   if (final === null) return `The night did not reach its end-of-night comparison; the stage time stays at ${before}, the baseline.`;
   if (final.skipped) return `Nothing was kept tonight, so the stage time stays at ${before}, the baseline; the end-of-night runs were skipped.`;
+  if (final.nothingKept) {
+    return final.afterMs === null
+      ? `Nothing was kept tonight; no re-measurement of master gave a usable time (${final.reason}).`
+      : `Nothing was kept tonight; master was re-measured at ${formatDuration(final.afterMs)} against the baseline ${before}, which is not a gain.`;
+  }
   if (final.afterMs === null) return `Stage time: ${before} before; no end-of-night run gave a usable time (${final.reason}).`;
   return `Stage time: ${before} before, ${formatDuration(final.afterMs)} after.`;
 }
@@ -78,12 +113,25 @@ export function headline(facts: NightFacts): string {
 /** A report from the facts alone, in code. Also what the Reporter's text is checked against. */
 export function plainReport(facts: NightFacts): string {
   const out: string[] = [`# Morning report ${facts.date}`, "", headline(facts), ""];
-  out.push(`Started ${facts.startedAt}; limit ${facts.endsAt}. ${facts.stopReason ? `Stopped because: ${facts.stopReason}.` : ""}`.trim(), "");
+  out.push(`Started ${facts.startedAt}; limit ${facts.endsAt}. ${facts.stopReason ? `Stopped because: ${facts.stopReason}.` : ""}`.trim());
+  out.push(
+    facts.ranMs === null
+      ? `The night's end was not recorded (start ${facts.startedAt}, end time ${facts.endsAt}).`
+      : `The night began at ${facts.startedAt} and ended at ${facts.finishedAt}, so it ran ${formatDuration(facts.ranMs)} (end time ${facts.endsAt}).`,
+    `Heartbeat lines in the log: ${facts.heartbeats}.`,
+    "",
+  );
   const final = facts.final;
   if (final && !final.skipped) {
     out.push(`End of night: ${final.reason}.`);
     if (final.worstWaitMs !== null) out.push(`Longest wait of an Oracle or SAP job: ${seconds(final.worstWaitMs)} (limit 25s).`);
     for (const run of final.runs) out.push(`- ${run.url} ${run.conclusion ?? "no conclusion"}${run.usable ? "" : " (no usable result)"}`);
+    out.push("");
+  }
+  if (facts.remeasure.runs.length > 0) {
+    const m = facts.remeasure;
+    out.push(`Re-measuring master with the time left: ${m.runs.length} more whole-pipeline run(s), ${m.runs.filter((run) => run.usable).length} usable${m.medianMs === null ? "" : `, median ${formatDuration(m.medianMs)} against the baseline ${formatDuration(facts.baselineMs)}`}.`);
+    for (const run of m.runs) out.push(`- ${run.url} ${run.conclusion ?? "no conclusion"}${run.usable ? "" : " (no usable result)"}`);
     out.push("");
   }
   out.push("## Experiments", "");
@@ -101,8 +149,9 @@ export function plainReport(facts: NightFacts): string {
   const calls = facts.experiments.filter((e) => e.verdict === "YOUR_CALL" || e.verdict === "BLOCKED");
   for (const e of calls) out.push(`- ${e.id}${e.pullRequest ? ` (${e.pullRequest})` : ""}: ${e.verdict}: ${e.reason}`);
   if (facts.fatal) out.push(`- The night stopped on an error that a repeat would not cure: ${facts.fatal}`);
-  if (final && !final.skipped && final.keep !== true) out.push(`- End-of-night comparison: ${final.reason}`);
-  if (calls.length === 0 && !facts.fatal && !(final && !final.skipped && final.keep !== true)) out.push("Nothing needs you.");
+  const comparisonNeedsYou = final !== null && !final.skipped && final.nothingKept !== true && final.keep !== true;
+  if (comparisonNeedsYou) out.push(`- End-of-night comparison: ${final.reason}`);
+  if (calls.length === 0 && !facts.fatal && !comparisonNeedsYou) out.push("Nothing needs you.");
   out.push("", "## Thrown out and why", "");
   const thrown = facts.experiments.filter((e) => e.verdict === "THROWN_OUT");
   for (const e of thrown) out.push(`- ${e.id}${e.idea ? ` (${e.idea})` : ""}: ${e.reason}`);

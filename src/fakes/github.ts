@@ -56,6 +56,10 @@ interface World {
   /** Everything that happened, so a test can see that nothing was done twice. */
   events: string[];
   dispatches: { label: string; only: string; ref: string }[];
+  /** Comment bodies by pull request number. */
+  comments?: Record<string, string[]>;
+  /** Numbers of the pull requests that were closed without a merge. */
+  closed?: number[];
 }
 
 const T0 = Date.parse("2026-12-17T01:00:00Z");
@@ -209,5 +213,33 @@ export class FakeGitHub implements GitHubPort {
     pr.merged = true;
     world.events.push(`merge:${pr.head}`);
     this.save(world);
+  }
+
+  async listComments(prNumber: number): Promise<string[]> {
+    return [...(this.world().comments?.[String(prNumber)] ?? [])];
+  }
+
+  async postComment(prNumber: number, body: string): Promise<void> {
+    const world = this.world();
+    const pr = world.prs.find((p) => p.number === prNumber);
+    if (!pr) throw new Error(`no pull request ${prNumber}`);
+    ((world.comments ??= {})[String(prNumber)] ??= []).push(body);
+    world.events.push(`comment:${pr.head}`);
+    this.save(world);
+  }
+
+  async closePullRequest(prNumber: number): Promise<void> {
+    const world = this.world();
+    const pr = world.prs.find((p) => p.number === prNumber);
+    if (!pr) throw new Error(`no pull request ${prNumber}`);
+    if (pr.merged || (world.closed ?? []).includes(prNumber)) return; // not open any more
+    (world.closed ??= []).push(prNumber);
+    world.events.push(`close:${pr.head}`);
+    this.save(world);
+  }
+
+  /** Whether a pull request was closed without a merge, for the tests. */
+  isClosed(prNumber: number): boolean {
+    return (this.world().closed ?? []).includes(prNumber);
   }
 }

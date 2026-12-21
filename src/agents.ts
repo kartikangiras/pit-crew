@@ -93,9 +93,12 @@ export interface Pitch {
 
 const ANALYST_INSTRUCTIONS = `You are the Analyst of Pit Crew. Pick ONE change that makes the test stage of the TypeORM
 pipeline faster. Use the calculator tool to test the idea before you answer: it simulates the stage with 20 machines.
-Answer with one JSON object: {"idea","kind":"job"|"pipeline","db","modification":{"match","split"?,"scale"?,"durationMs"?,"setupMs"?,"readyAfterMs"?},"expectation","prompt"}.
+Answer with one JSON object: {"idea","kind":"job"|"pipeline","db","modification":{"match","split"?,"scale"?,"durationMs"?,"setupMs"?,"readyAfterMs"?,"delayVia"?:"needs"},"expectation","prompt"}.
 "db" is the database of a job change, such as "oracle"; plain code works out the job names, artifacts and driver folder, so never name them.
 "kind":"pipeline" is for a change to the order or number of jobs: "match" is a regular expression for the jobs it changes and "readyAfterMs" makes them wait so that others start first.
+A job is delayed ONLY by making it depend (needs:) on a short timer job: a separate job that only waits and holds one machine while it does. Never sleep inside the delayed job: a sleep holds that job's machine for the whole wait, so it frees nothing for the long jobs.
+Whenever you delay jobs, set "delayVia":"needs" in the modification; a delay without it is refused. The calculator then counts the delayed jobs as holding no machine and adds the timer job (about 15 s of start-up plus the delay) to the table.
+TypeORM's test jobs are matrix calls of reusable workflows, so delaying some matrix entries means giving them their own call (a separate job with its own needs:) instead of editing the matrix.
 "prompt" is the exact task for the Mechanic, who edits files in the fork. Never split into three parts while the limit is 20 machines.
 The list "Finished so far" holds every experiment of every night with its verdict and the reason. Never offer a KEPT idea again (it is already in master).
 Never offer an idea that was thrown out, blocked or left for a person unless you add a field "different" that says what is different this time, in a sentence.
@@ -127,6 +130,7 @@ export class Analyst {
         properties: {
           match: { type: "string", description: "Regular expression for the job names to change" },
           readyAfterMs: { type: "number", description: "Matching jobs become ready this long after the first job is queued" },
+          delayVia: { type: "string", enum: ["needs"], description: "How the delay is made: the jobs depend (needs:) on a timer job. Set it whenever readyAfterMs is set; without it the delay is a sleep inside the job and holds its machine" },
           split: { type: "number", description: "Number of parts to split each job into" },
           scale: { type: "number", description: "Multiply each job's duration by this" },
           durationMs: { type: "number", description: "Set each job's duration to this" },
@@ -203,6 +207,7 @@ function cleanModification(args: Record<string, unknown>): Modification {
     const value = args[key];
     if (typeof value === "number" && value > 0) mod[key] = value;
   }
+  if (args.delayVia === "needs") mod.delayVia = "needs";
   return mod;
 }
 
@@ -212,6 +217,9 @@ export function validatePick(pick: Pick): Pick {
   }
   if (pick.kind !== "job" && pick.kind !== "pipeline") throw new Error(`"kind" must be job or pipeline`);
   if ((pick.modification?.split ?? 1) >= 3) throw new Error("do not split into three or more parts while the limit is 20 machines");
+  if ((pick.modification?.readyAfterMs ?? 0) > 0 && pick.modification?.delayVia !== "needs") {
+    throw new Error('a delay is made only through needs: set "delayVia":"needs" in the modification (the delayed jobs depend on a short timer job; never a sleep inside a job)');
+  }
   if (pick.kind === "job") {
     if (typeof pick.db !== "string" || !isDatabaseName(pick.db)) throw new Error(`"db" must be a database name such as oracle`);
     // Plain code decides which jobs the change touches.

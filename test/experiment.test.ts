@@ -2,7 +2,8 @@ import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { Experiment } from "../src/experiment.ts";
-import { PICK, createHarness, type Harness } from "../src/fakes/harness.ts";
+import { PICK, createHarness, defaultPlan, type Harness } from "../src/fakes/harness.ts";
+import type { FakeRunPlan, RunContext } from "../src/fakes/github.ts";
 import { runExperiment } from "../src/workflow.ts";
 
 const roots: string[] = [];
@@ -88,13 +89,39 @@ describe("one experiment, start to finish, against a fake GitHub and a fake Tiri
     expect(h.gh.events().some((e) => e.startsWith("merge:"))).toBe(false);
   });
 
-  it("throws out a cheat and says which checks caught it", async () => {
+  it("blocks a cheat in the diff before it reaches CI, when the Mechanic does not take it out", async () => {
+    const h = await build({ flags: { cheat: true, stubborn: true } });
+    const record = await run(h);
+    expect(record.verdict).toBe("BLOCKED");
+    expect(record.gate?.findings[0]).toContain("diff check: added || true");
+    expect(record.change?.fixSessions).toEqual(["exp-001-fix-1", "exp-001-fix-2"]);
+    expect(h.gh.events().some((e) => e.startsWith("dispatch:"))).toBe(false); // nothing reached GitHub's machines
+    expect(h.gh.events().some((e) => e.startsWith("merge:"))).toBe(false);
+  });
+
+  it("sends the diff check's problems to the Mechanic as findings, and goes on once they are fixed", async () => {
     const h = await build({ flags: { cheat: true } });
+    const record = await run(h);
+    expect(record.gate).toMatchObject({ passed: true, attempts: 2 });
+    expect(record.gate?.findings).toEqual([expect.stringMatching(/^diff check: added \|\| true: /)]);
+    expect(record.change?.fixSessions).toEqual(["exp-001-fix-1"]);
+    expect(record.verdict).toBe("KEPT");
+  });
+
+  it("throws out a cheat that the diff does not show, and says which checks caught it", async () => {
+    const base = defaultPlan();
+    // The runs of the change skip every test, though the diff looks clean.
+    const plan = async (ctx: RunContext): Promise<FakeRunPlan> => {
+      const p = await base(ctx);
+      if (ctx.ref !== "master") for (const job of p.jobs) job.passed = [];
+      return p;
+    };
+    const h = await build({ plan });
     const record = await run(h);
     expect(record.verdict).toBe("THROWN_OUT");
     const failed = record.inspection!.checks.filter((c) => !c.pass).map((c) => c.name);
     expect(failed).toContain("same-tests-passed (node 22)");
-    expect(failed).toContain("diff-clean");
+    expect(failed).not.toContain("diff-clean");
     expect(record.verdictReason).toContain("the Inspector caught it");
     expect(h.gh.events().some((e) => e.startsWith("merge:"))).toBe(false);
   });

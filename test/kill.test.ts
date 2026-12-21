@@ -300,7 +300,8 @@ async function nightSnapshot(root: string): Promise<NightSnapshot> {
     commitsBySession,
     // GitHub numbers parallel runs in the order the dispatches arrive, which differs from one process to the next: compare without the numbers.
     final: normalizeFinal(readJson<{ runs: { url: string; id: number }[] }>(join(night, "final.json"))),
-    morning: readFileSync(join(night, "morning.md"), "utf8").replace(/runs\/\d+/g, "runs/N"),
+    // The run numbers and the count of heartbeat lines (one more for every start of the process) differ between a clean night and a killed one.
+    morning: readFileSync(join(night, "morning.md"), "utf8").replace(/runs\/\d+/g, "runs/N").replace(/Heartbeat lines in the log: \d+/, "Heartbeat lines in the log: N"),
     state,
     log: readJsonLines<{ experiment: string; step: string }>(join(night, "log.jsonl")).filter((e) => e.experiment === "night").map((e) => e.step),
   };
@@ -340,8 +341,11 @@ describe("kill the overnight crew at a random moment of the night and start the 
     expect(clean.snapshot.state).toMatchObject({ done: true, stopReason: "the Analyst has no more ideas" });
     expect(clean.snapshot.final).toMatchObject({ skipped: false, keep: true });
     expect(clean.snapshot.events.filter((e) => e.startsWith("dispatch:night-2026-12-16/final-"))).toHaveLength(3);
+    // The time left after the comparison goes to re-measuring master, one run at a time: two, as the fake clock moves three hours for each.
+    expect(clean.snapshot.events.filter((e) => e.startsWith("dispatch:night-2026-12-16/remeasure-"))).toEqual(["dispatch:night-2026-12-16/remeasure-1", "dispatch:night-2026-12-16/remeasure-2"]);
     expect(clean.snapshot.morning).toContain("Stage time: 12m27s before");
-    for (const point of ["night/loop", "night/final/start", "night/final/end", "night/report/start", "night/report/end", "night/done", "final/dispatch#1/before", "final/dispatch#3/after", "next/pick/start", "next/record/end"]) {
+    expect(clean.snapshot.morning).toContain("Re-measuring master with the time left: 2 more whole-pipeline run(s), 2 usable");
+    for (const point of ["night/loop", "night/final/start", "night/final/end", "night/remeasure/1", "night/remeasure/2", "final/dispatch#4/before", "final/dispatch#5/after", "night/report/start", "night/report/end", "night/done", "final/dispatch#1/before", "final/dispatch#3/after", "next/pick/start", "next/record/end"]) {
       expect(clean.points, point).toContain(point);
     }
   });
@@ -368,6 +372,9 @@ describe("kill the overnight crew at a random moment of the night and start the 
       ["night/loop", "final/dispatch#2/before", "night/report/start"],
       ["next/pick/start", "final/dispatch#1/after", "night/report/end"],
       ["merge/mergePullRequest#1/after", "night/final/end", "night/done"],
+      // The comparison, then the re-measuring: a run dispatched before a kill is found again by its label, never dispatched twice.
+      // (The dispatch counts start again in every process.)
+      ["final/dispatch#3/after", "night/remeasure/1", "final/dispatch#1/after", "night/remeasure/2", "final/dispatch#1/before"],
     ]) {
       const root = freshRoot();
       for (const point of chain) expect((await nightCrew(root, { env: { PITCREW_KILL: point } })).signal, chain.join(" then ")).toBe("SIGKILL");

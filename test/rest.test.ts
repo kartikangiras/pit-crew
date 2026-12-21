@@ -628,6 +628,90 @@ describe("the token", () => {
   });
 });
 
+describe("the crew's own pull requests: comments and closing", () => {
+  const crewPull = (state = "open") => rawPull(5, { state, head: { ref: "pit-crew/exp-001", sha: "sha-5" } });
+  const comments = `${R}/issues/5/comments`;
+
+  it("lists the comments across pages", async () => {
+    on(`GET ${R}/pulls/5`, { json: crewPull() });
+    on(`GET ${comments}`, (s) => (s.query.get("page") === "2" ? { json: [{ body: "third" }, {}] } : { json: [{ body: "first" }, { body: "<!-- pit-crew:exp-001:verdict -->" }], headers: next(`${comments}?per_page=100&page=2`) }));
+    expect(await client().listComments(5)).toEqual(["first", "<!-- pit-crew:exp-001:verdict -->", "third", ""]);
+    expect(seen.filter((s) => s.path === comments).map((s) => s.query.get("per_page"))).toEqual(["100", "100"]);
+  });
+  it("posts one comment, redacted of secrets, and nothing else", async () => {
+    on(`GET ${R}/pulls/5`, { json: crewPull() });
+    on(`POST ${comments}`, { status: 201, json: { id: 1 } });
+    await client().postComment(5, `Reason: the server said ${TOKEN} and ${TOKEN_B64}`);
+    const post = seen.filter((s) => s.method === "POST");
+    expect(post).toHaveLength(1);
+    expect(JSON.parse(post[0]!.body)).toEqual({ body: "Reason: the server said [redacted] and [redacted]" });
+    expect(post[0]!.headers.authorization).toBe(`Bearer ${TOKEN}`);
+  });
+  it("does not comment on or close a pull request that is not the crew's, or one of another repository", async () => {
+    on(`GET ${R}/pulls/5`, { json: rawPull(5) }); // head split-oracle
+    on(`POST ${comments}`, { status: 201, json: {} });
+    on(`PATCH ${R}/pulls/5`, { json: {} });
+    const gh = client();
+    await expect(gh.postComment(5, "x")).rejects.toThrow("pull request 5 is not one of the crew's: its branch does not start with pit-crew/");
+    await expect(gh.closePullRequest(5)).rejects.toThrow(/not one of the crew's/);
+    await expect(gh.listComments(5)).rejects.toThrow(/not one of the crew's/);
+    expect(seen.filter((s) => s.method !== "GET")).toEqual([]);
+    expect(() => client({ repo: "pit-crew" })).toThrow(/not kartikangiras\/pit-crew/);
+    // Another prefix is another crew: only its own branches.
+    on(`GET ${R}/pulls/5`, { json: crewPull() });
+    await expect(client({ branchPrefix: "other-crew" }).postComment(5, "x")).rejects.toThrow(/does not start with other-crew\//);
+  });
+  it("does not repeat a comment whose answer was lost: it looks, and the comment is there", async () => {
+    on(`GET ${R}/pulls/5`, { json: crewPull() });
+    on(`POST ${comments}`, { status: 502, body: "bad gateway" });
+    on(`GET ${comments}`, { json: [{ body: "Verdict text\r\n<!-- m -->" }] });
+    await client().postComment(5, "Verdict text\n<!-- m -->");
+    expect(count(`POST ${comments}`)).toBe(1);
+    expect(sleeps).toEqual([]);
+  });
+  it("says so when the answer was lost and the comment is not there, still without a second post", async () => {
+    on(`GET ${R}/pulls/5`, { json: crewPull() });
+    on(`POST ${comments}`, { destroy: true });
+    on(`GET ${comments}`, { json: [{ body: "another" }] });
+    await expect(client().postComment(5, "Verdict")).rejects.toThrow(/got no usable answer/);
+    expect(count(`POST ${comments}`)).toBe(1);
+  });
+  it("waits out a rate limit on a comment, as on every write", async () => {
+    on(`GET ${R}/pulls/5`, { json: crewPull() });
+    on(`POST ${comments}`, (_s, call) => (call === 1 ? { status: 429, headers: { "retry-after": "3" } } : { status: 201, json: {} }));
+    await client().postComment(5, "Verdict");
+    expect(count(`POST ${comments}`)).toBe(2);
+    expect(sleeps).toEqual([3000]);
+  });
+  it("closes an open pull request with PATCH, keeps the branch, and does nothing for one that is closed or merged", async () => {
+    on(`GET ${R}/pulls/5`, { json: crewPull() });
+    on(`PATCH ${R}/pulls/5`, { json: crewPull("closed") });
+    const gh = client();
+    await gh.closePullRequest(5);
+    const patch = seen.filter((s) => s.method === "PATCH");
+    expect(patch).toHaveLength(1);
+    expect(JSON.parse(patch[0]!.body)).toEqual({ state: "closed" });
+    expect(seen.some((s) => s.method === "DELETE")).toBe(false); // the branch stays
+    on(`GET ${R}/pulls/5`, { json: crewPull("closed") });
+    await gh.closePullRequest(5);
+    expect(seen.filter((s) => s.method === "PATCH")).toHaveLength(1);
+  });
+  it("names the permission when GitHub refuses a comment or the closing", async () => {
+    const denied = { status: 403, json: { message: "Resource not accessible by personal access token" } };
+    on(`GET ${R}/pulls/5`, { json: crewPull() });
+    on(`POST ${comments}`, denied);
+    on(`PATCH ${R}/pulls/5`, denied);
+    const gh = client();
+    const a = (await gh.postComment(5, "x").catch((e: Error) => e)) as Error;
+    expect(a.message).toContain("POST /repos/kartikangiras/typeorm/issues/5/comments answered 403");
+    expect(a.message).toContain("it lacks Pull requests: write.");
+    await expect(gh.closePullRequest(5)).rejects.toThrow("it lacks Pull requests: write.");
+    expect(permissionFor("POST", `${R}/issues/5/comments`)).toBe("Pull requests: write");
+    expect(permissionFor("GET", `${R}/issues/5/comments`)).toBe("Pull requests: read");
+    expect(a.message).not.toContain(TOKEN);
+  });
+});
+
 describe("reading a Link header", () => {
   it("finds the next page among several links, whatever the order, spacing and commas in the URL", () => {
     expect(nextLink(null)).toBeNull();
