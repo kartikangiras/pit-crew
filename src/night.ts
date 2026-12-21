@@ -14,39 +14,52 @@ import { formatDuration, readJson, sleep, writeJsonAtomic } from "./util.ts";
 import { runExperiment } from "./workflow.ts";
 
 const MINUTE = 60_000;
-/** What one experiment is expected to take, step by step. A guess with a margin; the loop adds 20% on top. */
-export const PICK_MS = 2 * MINUTE;
-/** Tirion's session for the change. */
-export const CHANGE_MS = 10 * MINUTE;
-/** The pull request's gate, with one fix session. */
-export const GATE_MS = 12 * MINUTE;
-/** The Inspector's planted bug: a Tirion session. */
-export const PLANT_MS = 8 * MINUTE;
-/** The wait for machines and the polling of a run. */
+/*
+ * What one experiment is expected to take, step by step, from the first real night (20-21 December 2026, runs/2026-12-20/log.md).
+ * Each constant is the measured time with a margin; the loop adds 20% on top of the whole.
+ */
+/** The Analyst's pick. Measured 13 to 18 s; assumes up to a minute. */
+export const PICK_MS = 1 * MINUTE;
+/** Tirion's session for the change, to the pull request. Measured 37 to 47 s; assumes 3 minutes, room for a bigger edit. */
+export const CHANGE_MS = 3 * MINUTE;
+/** The gate and one fix session. The gate passed 64 to 68 s after the change; a fix is a Tirion session (about a minute) and a second wait. Assumes 4 minutes. */
+export const GATE_MS = 4 * MINUTE;
+/**
+ * One planted-bug attempt, Tirion plus its run. Measured 3 to 6 minutes when the bug is caught and about 10 when the job runs to
+ * the end; assumes the 10 (a pipeline change adds a whole-pipeline run on top, see below).
+ */
+export const PLANT_MS = 10 * MINUTE;
+/** What a job round adds to its longest job: waiting for machines and polling. A round of 12 runs took 13.5 to 14 minutes; Oracle's job is about 10.5, so assumes 3 minutes. */
 export const QUEUE_MS = 3 * MINUTE;
+/** What a whole-pipeline run adds to the calculator's stage time (dispatch, queueing, the summary job). A run took 13.3 minutes against about 12.5 simulated; assumes 1 minute. */
+export const PIPELINE_EXTRA_MS = 1 * MINUTE;
 export const MARGIN = 1.2;
 /** Whole-pipeline runs of master at the end of the night. */
 export const FINAL_RUNS = 3;
 export const MAX_RESTARTS = 3;
 
+/** A whole-pipeline run of the typical table: the calculator's stage time plus a minute. Runs exclusively, so it does not wait for machines. */
+const pipelineRunMs = (config: ExperimentConfig): number => simulateStage(config.jobTable()) + PIPELINE_EXTRA_MS;
+
 /**
- * The wall time of one experiment, for a job change and for a pipeline change, whichever is longer, plus 20%:
- * the Analyst's calculator and Tirion's change, the gate, then the timing rounds (the slowest job for each round of a job change and the
- * planted bug's run; the whole stage three times for a pipeline change).
+ * The wall time of one experiment, for a job change and for a pipeline change, whichever is longer, plus 20%.
+ *  - A job change: pick, change, gate, TWO timing rounds (round 1 and the confirming round on the other Node version, each the
+ *    slowest job plus the queue) and one planted-bug attempt.
+ *  - A pipeline change: pick, change, gate, FOUR whole-pipeline runs (master for the Inspector's old side, then three of the
+ *    change) and a planted-bug attempt, which is itself a whole-pipeline run plus Tirion's minute.
  */
 export function estimateExperimentMs(config: ExperimentConfig): number {
   const jobs = config.jobTable();
-  const stage = simulateStage(jobs);
   const longest = Math.max(0, ...jobs.map((job) => job.durationMs));
-  const fixed = PICK_MS + CHANGE_MS + GATE_MS + PLANT_MS;
-  const jobChange = fixed + 3 * (longest + QUEUE_MS);
-  const pipelineChange = fixed + 3 * (stage + QUEUE_MS) + (longest + QUEUE_MS);
+  const before = PICK_MS + CHANGE_MS + GATE_MS;
+  const jobChange = before + 2 * (longest + QUEUE_MS) + PLANT_MS;
+  const pipelineChange = before + 4 * pipelineRunMs(config) + (pipelineRunMs(config) + MINUTE);
   return Math.ceil(Math.max(jobChange, pipelineChange) * MARGIN);
 }
 
 /** Three whole-pipeline runs of master, one after another, plus 20%. */
 export function estimateFinalMs(config: ExperimentConfig): number {
-  return Math.ceil(FINAL_RUNS * (simulateStage(config.jobTable()) + QUEUE_MS) * MARGIN);
+  return Math.ceil(FINAL_RUNS * pipelineRunMs(config) * MARGIN);
 }
 
 /** A permanent failure: the loop stops and says why. */
