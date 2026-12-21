@@ -50,7 +50,7 @@ export interface ExperimentConfig {
   analystContext: () => Pick<AnalystContext, "backlog" | "history" | "notes" | "tried">;
   /** Median whole-pipeline time of `pit-crew-baseline`. */
   baselineMedianMs: () => number;
-  /** Runs of the baseline, for the tests and coverage comparison of a pipeline change. */
+  /** Runs of the baseline. Not the Inspector's old side for a pipeline change (their coverage artifacts expire after a day): that is a fresh run of the base ref. */
   baselineRunIds: () => number[];
   /** Jobs that belong to the test stage. */
   stagePattern: string;
@@ -380,11 +380,23 @@ export class Experiment {
     const stage = new RegExp(this.d.config.stagePattern);
     const runs: PipelineRun[] = [];
     const results: RunResult[] = [];
+    // The Inspector's old side: one whole-pipeline run of the base ref, which has everything kept so far. The baseline runs
+    // of 19 December are no use for it, because GitHub deletes coverage artifacts after a day. It runs exclusively, first,
+    // and is retried once if it is no result, like every run. The timing judgement below still uses the baseline median.
+    const old = await this.d.timekeeper.runExclusive({ ref: this.d.config.baseRef, only: "all", label: `${id}/pipeline-old`, jobs: 32 });
+    if (old.noResult || old.run.conclusion !== "success") {
+      // Not the change's fault, so a person decides.
+      return {
+        ...this.failedRound(1, `the whole-pipeline run of ${this.d.config.baseRef} that the Inspector compares with gave no good result (${old.run.url}${old.noResultReason ? `; ${old.noResultReason}` : ""})`, [old.run.url], { old: [old], new: [] }),
+        needsPerson: true,
+      };
+    }
     for (let i = 1; i <= 3; i++) {
       const result = await this.d.timekeeper.runExclusive({ ref: branch, only: "all", label: `${id}/pipeline-${i}`, jobs: 32 });
       results.push(result);
       if (result.noResult || result.run.conclusion !== "success") {
-        return this.failedRound(1, `whole-pipeline run ${i} gave no good result (${result.run.url})`, results.map((r) => r.run.url), { old: [], new: results });
+        const why = result.noResultReason ? `; ${result.noResultReason}` : "";
+        return this.failedRound(1, `whole-pipeline run ${i} gave no good result (${result.run.url}${why})`, [old.run.url, ...results.map((r) => r.run.url)], { old: [old], new: results });
       }
       runs.push({ jobs: result.jobs.filter((job) => stage.test(job.name)), url: result.run.url });
     }
@@ -398,8 +410,8 @@ export class Experiment {
       newMedianMs: decision.medianMs,
       reduction: 1 - decision.medianMs / this.d.config.baselineMedianMs(),
       calculatorFaster: null,
-      runUrls: results.map((r) => r.run.url),
-      oldRunIds: this.d.config.baselineRunIds(),
+      runUrls: [old.run.url, ...results.map((r) => r.run.url)],
+      oldRunIds: [old.run.id],
       newRunIds: results.map((r) => r.run.id),
     };
   }
