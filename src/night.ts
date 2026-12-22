@@ -156,8 +156,10 @@ export async function runNight(options: NightOptions): Promise<NightResult> {
     saveNight(dir, state);
   }
   // A night stopped by an error is carried on by the same command, with the same end time.
+  // The reason the loop stopped is kept when the comparison is done: a restart does not run the loop again, and the report names it.
+  const stoppedByError = state.fatal !== undefined;
   delete state.fatal;
-  delete state.stopReason;
+  if (stoppedByError || readJson<FinalRecord>(finalFile(dir)) === null) delete state.stopReason;
   const nightDeps = await options.build({ runDir: new RunDir(dir), runsRoot });
   const { log, ledger, config } = nightDeps;
   const endsAt = Date.parse(state.endsAt);
