@@ -1,5 +1,5 @@
 // The overnight crew as its own process, for the kill test: node night-child.ts <root> <flags-json> <tirion-delay-ms>
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { runNight } from "../night.ts";
 import { newId } from "../runs.ts";
@@ -18,7 +18,15 @@ const experimentsOnDisk = (): number =>
         return sum + (existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".json") && !f.endsWith(".checkpoint.json")).length : 0);
       }, 0)
     : 0;
-const now = () => new Date(2026, 11, 16, 1, 0, experimentsOnDisk());
+/** Re-measuring runs of master that were recorded: each moves the clock three hours on, so the night's end comes after two of them. */
+const remeasuredOnDisk = (): number => {
+  try {
+    return (JSON.parse(readFileSync(join(runsRoot, "2026-12-16", "remeasure.json"), "utf8")) as { runs: unknown[] }).runs.length;
+  } catch {
+    return 0;
+  }
+};
+const now = () => new Date(2026, 11, 16, 1, 0, experimentsOnDisk() + remeasuredOnDisk() * 3 * 3600);
 
 const build = nightBuild(root, { flags: JSON.parse(flagsJson) as Record<string, unknown>, tirionDelayMs: Number(delay), instrument: ks.instrument });
 

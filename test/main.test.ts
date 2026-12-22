@@ -241,15 +241,26 @@ describe("--once with fakes", () => {
 });
 
 describe("--hours and --until with fakes", () => {
+  // A night runs until its end time, so the clock must move: every reading is 10 minutes on, and a wait moves it by its length.
+  const movingClock = (start: Date) => {
+    let t = start.getTime();
+    return {
+      now: () => new Date((t += 10 * 60_000)),
+      sleep: async (ms: number) => {
+        t += ms;
+      },
+    };
+  };
+  const eveningOf19 = () => new Date(2026, 11, 19, 22, 50, 0);
   it("runs the night, prints the morning report's place, and exits 0; the same command again after it is done is a new night", async () => {
     const root = tmp();
     const out = collect();
-    const options = { envFile: null, env: {}, io: out.io, runsRoot: join(root, "runs"), now: () => new Date(2026, 11, 19, 23, 0, 0), build: nightBuild(root), sleep: async () => {} };
-    expect(await main(["--hours", "8"], options), out.text()).toBe(0);
+    const options = () => ({ envFile: null, env: {}, io: out.io, runsRoot: join(root, "runs"), build: nightBuild(root), ...movingClock(eveningOf19()) });
+    expect(await main(["--hours", "8"], options()), out.text()).toBe(0);
     expect(out.text()).toContain("stop: no new experiment: the Analyst has no more ideas");
     expect(out.text()).toContain(`morning report: ${join(root, "runs", "2026-12-19", "morning.md")}`);
     expect(readFileSync(join(root, "runs", "2026-12-19", "morning.md"), "utf8")).toContain("Stage time: 12m27s before");
-    expect(await main(["--until", "07:00"], options)).toBe(0);
+    expect(await main(["--until", "07:00"], options())).toBe(0);
     expect(existsSync(join(root, "runs", "2026-12-19-2", "night.json"))).toBe(true);
   });
   it("says what stopped it, redacted, and exits 1", async () => {
@@ -261,12 +272,13 @@ describe("--hours and --until with fakes", () => {
     expect(code).toBe(1);
     expect(out.text()).toBe("FAIL  token [redacted] refused");
   });
-  it("stops with exit 1 and the reason when a permanent error ends the night", async () => {
+  it("logs a permanent error redacted and waits it out until the time kept for the comparison; the night still ends with exit 0", async () => {
     const root = tmp();
     const out = collect();
     const build = nightBuild(root, { instrument: (ports) => ({ gh: Object.assign(Object.create(ports.gh) as typeof ports.gh, { createPullRequest: async () => Promise.reject(new Error(`answered 403: ${TOKEN}`)) }) }) });
-    const code = await main(["--hours", "8"], { envFile: null, env: { GITHUB_TOKEN: TOKEN }, io: out.io, runsRoot: join(root, "runs"), now: () => new Date(2026, 11, 19, 23, 0, 0), build, sleep: async () => {} });
-    expect(code).toBe(1);
+    const code = await main(["--hours", "8"], { envFile: null, env: { GITHUB_TOKEN: TOKEN }, io: out.io, runsRoot: join(root, "runs"), build, ...movingClock(eveningOf19()) });
+    expect(code).toBe(0);
+    expect(out.text()).toContain("waiting 15 minutes");
     expect(out.text()).toContain("answered 403: [redacted]");
     expect(out.text()).not.toContain(TOKEN);
     expect(readFileSync(join(root, "runs", "2026-12-19", "log.md"), "utf8")).not.toContain(TOKEN);
@@ -389,7 +401,7 @@ describe("--check", () => {
       if (req.method !== "GET") writes.push(`${req.method} ${path}`);
       if (path === "/v1/messages") keys.push(req.headers["x-api-key"]);
       else auth.push(req.headers.authorization);
-      const route = routes[path] ?? { status: 404, json: { message: "Not Found" } };
+      const route = routes[`${req.method} ${path}`] ?? routes[path] ?? { status: 404, json: { message: "Not Found" } }; // a route can be for one method only
       res.writeHead(route.status ?? 200, { "content-type": route.stream === undefined ? "application/json" : "text/event-stream" });
       res.end(route.stream ?? JSON.stringify(route.json ?? {}));
     });
@@ -432,6 +444,8 @@ exec "${real}" "$@"
   // A stand-in for Anthropic's Messages API: the one short answer the check asks for, streamed as the real one does.
   const R = "/repos/kartikangiras/typeorm";
   const good = () => ({
+    [`GET ${R}/pulls`]: { json: [{ number: 7 }] }, // the fork has a pull request to put the comment probe on
+    [`${R}/issues/7/comments`]: { status: 422, json: { message: "Validation Failed", errors: [{ resource: "IssueComment", code: "missing_field", field: "body" }] } },
     [`${R}/pulls`]: { status: 422, json: { message: "Validation Failed", errors: [{ resource: "PullRequest", field: "head", code: "invalid" }] } },
     [`${R}/actions/workflows/tests.yml/dispatches`]: { status: 422, json: { message: "No ref found for: pit-crew/check-none-1" } },
     "/v1/messages": { stream: anthropicStream("OK") },
@@ -486,14 +500,15 @@ else process.exit(2);
       "ok    a test push (git push --dry-run, nothing written) to kartikangiras/typeorm with the token was accepted",
       "ok    Pull requests: write is allowed for the token (a test pull request: 422, nothing created)",
       "ok    Actions: write is allowed for the token (a test workflow dispatch: 422, nothing created)",
+      "ok    Pull requests: write (for comments) is allowed for the token (a test comment: 422, nothing created)",
       "ok    the token cannot write to typeorm/typeorm (push=false)",
       "ok    SonarQube project kartikangiras_typeorm is reachable",
       "ok    every required check passed",
     ]);
-    // The model call, and the two probes GitHub refuses as invalid: nothing is created.
-    expect(writes).toEqual(["POST /v1/messages", `POST ${R}/pulls`, `POST ${R}/actions/workflows/tests.yml/dispatches`]);
-    expect(methods.filter((m) => m === "GET").length).toBe(3);
-    expect(auth.filter((a) => a !== undefined)).toEqual(Array(4).fill(`Bearer ${TOKEN}`)); // 2 reads, 2 probes; SonarQube gets no token
+    // The model call, and the three probes GitHub refuses as invalid: nothing is created.
+    expect(writes).toEqual(["POST /v1/messages", `POST ${R}/pulls`, `POST ${R}/actions/workflows/tests.yml/dispatches`, `POST ${R}/issues/7/comments`]);
+    expect(methods.filter((m) => m === "GET").length).toBe(4);
+    expect(auth.filter((a) => a !== undefined)).toEqual(Array(6).fill(`Bearer ${TOKEN}`)); // 3 reads, 3 probes; SonarQube gets no token
     expect(keys).toEqual([KEY]); // the model call carried the key, which is in this environment object and not in process.env
     expect(result.text).not.toContain(TOKEN);
     expect(result.text).not.toContain(KEY);
@@ -545,6 +560,40 @@ else process.exit(2);
     const noActions = await check(settings(), { routes: { ...good(), [`${R}/actions/workflows/tests.yml/dispatches`]: denied } });
     expect(noActions.text).toContain("FAIL  the token lacks Actions: write: a test workflow dispatch answered 403");
     expect(noActions.text).not.toContain(TOKEN);
+  });
+  it("probes comments on an existing pull request of the fork: 422 is ok, 403 names the permission, a 2xx says what to remove", async () => {
+    const comments = `${R}/issues/7/comments`;
+    const denied = await check(settings(), { routes: { ...good(), [comments]: { status: 403, json: { message: "Resource not accessible by personal access token" } } } });
+    expect(denied.code).toBe(1);
+    expect(denied.text).toContain("FAIL  the token lacks Pull requests: write (for comments): a test comment answered 403 (set it in the token's settings on GitHub)");
+    expect(denied.text).toContain("ok    Pull requests: write is allowed"); // the pull request probe is its own
+    const made = await check(settings(), { routes: { ...good(), [comments]: { status: 201, json: {} } } });
+    expect(made.code).toBe(1);
+    expect(made.text).toContain("FAIL  a test comment answered 201: something was created; remove it by hand (a comment on pull request #7)");
+    // Only the specific 422 counts: any other validation error, or a 404, proves nothing.
+    const odd = await check(settings(), { routes: { ...good(), [comments]: { status: 422, json: { message: "Unprocessable" } } } });
+    expect(odd.text).toContain("FAIL  a test comment answered 422 with an unexpected message, so Pull requests: write (for comments) is not proven");
+    const gone = await check(settings(), { routes: { ...good(), [comments]: { status: 404 } } });
+    expect(gone.text).toContain("FAIL  a test comment answered 404; Pull requests: write (for comments) is not proven");
+    for (const r of [denied, made, odd, gone]) expect(r.text).not.toContain(TOKEN);
+  });
+  it("cannot probe comments when the fork has no pull request to read, and says so without failing the check", async () => {
+    const none = await check(settings(), { routes: { ...good(), [`GET ${R}/pulls`]: { json: [] } } });
+    expect(none.code).toBe(0);
+    expect(none.text).toContain("warn  no pull request of kartikangiras/typeorm could be read, so Pull requests: write for comments is not proven");
+    expect(writes.filter((w) => w.includes("/issues/"))).toEqual([]);
+    const unreadable = await check(settings(), { routes: { ...good(), [`GET ${R}/pulls`]: { status: 500 } } });
+    expect(unreadable.text).toContain("warn  no pull request");
+  });
+  it("does not put a pull request number that is not a positive integer into a path: it warns and makes no comment probe", async () => {
+    for (const number of ["7/../../x", "../admin", 0, -3, 1.5, 1e300, null, "", "abc", {}]) {
+      const before = writes.length;
+      const result = await check(settings(), { routes: { ...good(), [`GET ${R}/pulls`]: { json: [{ number }] } } });
+      const label = JSON.stringify(number);
+      expect(result.code, label).toBe(0);
+      expect(result.text, label).toContain("warn  no pull request of kartikangiras/typeorm could be read, so Pull requests: write for comments is not proven");
+      expect(writes.slice(before).filter((w) => w.includes("/issues/")), label).toEqual([]);
+    }
   });
   it("fails when GitHub says Actions is disabled, or a 422 says anything else, and a 404 proves nothing", async () => {
     const off = { status: 422, json: { message: "Actions has been disabled for this repository." } };

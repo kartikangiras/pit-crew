@@ -49,6 +49,12 @@ export interface GitHubPort {
   createPullRequest(request: { head: string; base: string; title: string; body: string }): Promise<PullRequest>;
   getGate(prNumber: number): Promise<GateResult>;
   mergePullRequest(prNumber: number): Promise<void>;
+  /** The bodies of a pull request's comments (the crew's own pull requests only). */
+  listComments(prNumber: number): Promise<string[]>;
+  /** Posts one comment. If the answer is lost it looks before it gives up, so a comment is never posted twice. */
+  postComment(prNumber: number, body: string): Promise<void>;
+  /** Closes the pull request if it is still open; the branch stays. */
+  closePullRequest(prNumber: number): Promise<void>;
 }
 
 /** Git work in the Mechanic's own checkout. Plain code, never Tirion. */
@@ -76,6 +82,12 @@ export interface Modification {
   setupMs?: number;
   /** Matching jobs become ready this long after the first job is queued, so that others get machines first. */
   readyAfterMs?: number;
+  /**
+   * How the delay is made. `needs`: the delayed jobs depend (`needs:`) on a short timer job, a separate job that only waits;
+   * the timer holds a machine, the delayed jobs do not. Never a sleep inside the delayed job, which would hold its machine
+   * for the whole wait. A delay without this field is calculated as a sleep.
+   */
+  delayVia?: "needs";
   /** Multiply the duration of each matching job by this. */
   scale?: number;
   /** Set the duration of each matching job to this. */

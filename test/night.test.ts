@@ -5,10 +5,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { PitchSource } from "../src/experiment.ts";
 import { PICK, jobTable, nightBuild } from "../src/fakes/harness.ts";
 import { validatePick } from "../src/agents.ts";
-import { FINAL_RUNS, MARGIN, PICK_MS, estimateExperimentMs, estimateFinalMs, runNight, type NightOptions } from "../src/night.ts";
+import { ERROR_WAIT_MS, FINAL_RESERVE_MS, FINAL_RUNS, HEARTBEAT_MS, MARGIN, PICK_MS, estimateExperimentMs, estimateFinalMs, estimateRunMs, runNight, type NightOptions } from "../src/night.ts";
 import { RESUME_WINDOW_MS, endTime, findOpenNight, loadNight, parseClock, saveNight, specText, type FinalRecord } from "../src/night-state.ts";
 import type { GitHubPort, Pick } from "../src/types.ts";
 import { estimateChange } from "../src/timekeeper/calculator.ts";
+import type { RemeasureRecord } from "../src/night-state.ts";
 import { readJson, readJsonLines } from "../src/util.ts";
 import type { LogEvent } from "../src/store.ts";
 
@@ -23,14 +24,14 @@ const tmp = (): string => {
 };
 
 /** GitHub that fails a method the first `times` times with this message (or always). */
-function failing(gh: GitHubPort, method: keyof GitHubPort, message: string, state: { left: number }): GitHubPort {
+function failing(gh: GitHubPort, method: keyof GitHubPort, message: string, state: { left: number }, when: (args: unknown[]) => boolean = () => true): GitHubPort {
   return new Proxy(gh, {
     get: (target, property) => {
       const value = Reflect.get(target, property, target) as unknown;
       if (typeof value !== "function") return value;
       if (property === method) {
         return async (...args: unknown[]) => {
-          if (state.left > 0) {
+          if (state.left > 0 && when(args)) {
             state.left--;
             throw new Error(message);
           }
@@ -48,20 +49,37 @@ const lines = () => {
   return { out, io: { out: (line: string) => void out.push(line) } };
 };
 
-function setup(build: NightOptions["build"], overrides: Partial<NightOptions> = {}, root = tmp()) {
+/**
+ * The night with a clock that the test controls. Time moves only when the crew waits (a wait is recorded in `waits`), and by 3 hours
+ * for each re-measuring run of master, so that a night has an end although the fake runs take no time.
+ */
+function setup(build: NightOptions["build"], overrides: Partial<NightOptions> & { start?: Date } = {}, root = tmp()) {
   const said = lines();
+  const { start, ...rest } = overrides;
+  const clock = { ms: (start ?? at(1)).getTime() };
+  const waits: number[] = [];
   const options: NightOptions = {
     runsRoot: join(root, "runs"),
     spec: { hours: 6 },
-    now: () => at(1),
+    now: () => new Date(clock.ms),
     io: said.io,
     build,
-    sleep: async () => {},
+    sleep: async (ms) => {
+      waits.push(ms);
+      clock.ms += ms;
+    },
+    point: (name) => {
+      if (name.startsWith("night/remeasure/")) clock.ms += 3 * 3_600_000;
+    },
     restartDelayMs: 0,
-    ...overrides,
+    ...rest,
   };
-  return { root, said, options, run: (extra: Partial<NightOptions> = {}) => runNight({ ...options, ...extra }) };
+  return { root, said, options, clock, waits, run: (extra: Partial<NightOptions> = {}) => runNight({ ...options, ...extra }) };
 }
+
+/** An experiment is expected to take 20 minutes: short nights then have room for one. */
+const SHORT = { spec: { hours: 2 }, estimateExperiment: () => 20 * 60_000 } as const;
+const ERROR_WAIT = 15 * 60_000;
 
 const dir = (root: string, night = "2026-12-16") => join(root, "runs", night);
 const experiments = (root: string, night = "2026-12-16") =>
@@ -91,6 +109,13 @@ describe("when the night ends and how long an experiment takes", () => {
     expect(estimateExperimentMs(config)).toBe(Math.ceil(64 * 60_000 * MARGIN));
     expect(estimateFinalMs(config)).toBe(Math.ceil(FINAL_RUNS * 11 * 60_000 * MARGIN));
     expect(PICK_MS).toBe(60_000);
+    // The last 45 minutes are kept for the comparison: three whole-pipeline runs of 13.3 minutes measured (40 minutes) and slack.
+    expect(FINAL_RESERVE_MS).toBe(45 * 60_000);
+    expect(FINAL_RUNS * 13.3 * 60_000).toBeLessThan(FINAL_RESERVE_MS);
+    expect(ERROR_WAIT_MS).toBe(15 * 60_000);
+    expect(HEARTBEAT_MS).toBe(10 * 60_000);
+    // A re-measuring run starts only if one whole-pipeline run plus 20% fits before the end: 10 minutes of stage + 1, + 20%.
+    expect(estimateRunMs(config)).toBe(Math.ceil(11 * 60_000 * MARGIN));
     const real = { jobTable } as never;
     expect(estimateExperimentMs(real)).toBeGreaterThan(estimateFinalMs(real));
   });
@@ -123,12 +148,14 @@ describe("the overnight loop with the fakes", () => {
     expect(result.state.experiments.map((e) => e.id)).toEqual(["exp-20261216-010000", "exp-20261216-010001"]); // same second: the id moves on
     const first = readJson<{ verdict: string; merged: boolean }>(join(dir(root), "experiments", "exp-20261216-010000.json"))!;
     expect(first).toMatchObject({ verdict: "KEPT", merged: true });
-    // The end of the night: three whole-pipeline runs of master.
+    // The end of the night: three whole-pipeline runs of master, then the time left goes to re-measuring master, one run at a time.
     const final = readJson<FinalRecord>(join(dir(root), "final.json"))!;
     expect(final).toMatchObject({ skipped: false, keep: true, beforeMs: 747_000, afterMs: 624_000, worstWaitMs: 1000, keptIds: ["exp-20261216-010000"] });
     expect(final.runs).toHaveLength(3);
     const labels = (readJson<{ dispatches: { label: string; ref: string }[] }>(join(root, "github.json"))!).dispatches.filter((d) => d.label.startsWith("night-"));
-    expect(labels).toEqual([1, 2, 3].map((i) => ({ label: `night-2026-12-16/final-${i}`, only: "all", ref: "master" })));
+    expect(labels.slice(0, 3)).toEqual([1, 2, 3].map((i) => ({ label: `night-2026-12-16/final-${i}`, only: "all", ref: "master" })));
+    expect(labels.slice(3).map((d) => d.label)).toEqual(["night-2026-12-16/remeasure-1", "night-2026-12-16/remeasure-2"]);
+    expect(readJson<RemeasureRecord>(join(dir(root), "remeasure.json"))!.runs.map((r) => r.usable)).toEqual([true, true]);
     // The morning report: headline, experiment with links, spending.
     const morning = readFileSync(join(dir(root), "morning.md"), "utf8");
     expect(morning).toContain("Stage time: 12m27s before, 10m24s after.");
@@ -136,44 +163,93 @@ describe("the overnight loop with the fakes", () => {
     expect(morning).toContain("https://github.example/kartikangiras/typeorm/pull/1");
     expect(morning).toContain("## Needs you (YOUR CALL)");
     expect(morning).toContain("## Spending");
+    // The night's own facts, all from the records: when it began and ended, the re-measuring runs, the heartbeats.
+    expect(morning).toMatch(/The night began at 2026-12-1\dT\d\d:\d\d:00\.000Z and ended at 2026-12-1\dT\d\d:\d\d:00\.000Z, so it ran 360m00s \(end time 2026-12-1\dT\d\d:\d\d:00\.000Z\)\./);
+    expect(morning).toContain("Re-measuring master with the time left: 2 more whole-pipeline run(s), 2 usable, median 10m24s against the baseline 12m27s.");
+    expect(morning).toMatch(/Heartbeat lines in the log: [1-9]\d*\./);
     // Every line of log.md has a timestamp; log.jsonl has the same events.
     const md = readFileSync(join(dir(root), "log.md"), "utf8").trim().split("\n");
     for (const line of md) expect(line, line).toMatch(/^- \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z \*\*/);
     const events = readJsonLines<LogEvent>(join(dir(root), "log.jsonl"));
     expect(events).toHaveLength(md.length);
-    expect(events.filter((e) => e.experiment === "night").map((e) => e.step)).toEqual(expect.arrayContaining(["start", "stop", "final", "report"]));
+    expect(events.filter((e) => e.experiment === "night").map((e) => e.step)).toEqual(expect.arrayContaining(["start", "heartbeat", "stop", "final", "remeasure", "report"]));
     expect(s.said.out.join("\n")).toContain("no new experiment: the Analyst has no more ideas");
   });
 
-  it("keeps the same end time and resumes after an error that stopped it; a finished night is not resumed", async () => {
+  it("does not end the night on a permanent error: it logs it, waits 15 minutes and carries on from the checkpoint", async () => {
     const root = tmp();
-    const state = { left: 100 };
+    const state = { left: 2 };
     const s = setup(nightBuild(root, { instrument: (ports) => ({ gh: failing(ports.gh, "createPullRequest", "POST /pulls answered 403: Resource not accessible by personal access token", state) }) }), {}, root);
+    const result = await s.run();
+    expect(result.code).toBe(0);
+    expect(result.state.fatal).toBeUndefined();
+    expect(result.state.done).toBe(true);
+    expect(s.waits.filter((ms) => ms === ERROR_WAIT)).toHaveLength(2);
+    const text = s.said.out.join("\n");
+    expect(text).toContain("error: exp-20261216-010000: POST /pulls answered 403: Resource not accessible by personal access token; waiting 15 minutes, then carrying on from the checkpoint");
+    expect(text).not.toContain("Run the same command again");
+    expect(readJson<{ verdict: string }>(join(dir(root), "experiments", "exp-20261216-010000.json"))?.verdict).toBe("KEPT");
+    const events = readJson<{ events: string[] }>(join(root, "github.json"))!.events;
+    expect(events.filter((e) => e === "create-pr:pit-crew/exp-20261216-010000")).toHaveLength(1);
+    // The error lines are in the log, for the morning.
+    expect(readFileSync(join(dir(root), "log.md"), "utf8")).toContain("**night** error: exp-20261216-010000");
+  });
+
+  it("keeps retrying a permanent error until the time kept for the comparison begins, then leaves the experiment unfinished, compares master and re-measures it", async () => {
+    const root = tmp();
+    const state = { left: 1000 };
+    const s = setup(nightBuild(root, { instrument: (ports) => ({ gh: failing(ports.gh, "createPullRequest", "POST /pulls answered 403: Resource not accessible by personal access token", state) }) }), SHORT, root);
+    const result = await s.run();
+    expect(result.code).toBe(0);
+    // 2 hours, the last 45 minutes kept: five waits of 15 minutes, and the sixth error finds the reserve begun.
+    expect(s.waits.filter((ms) => ms === ERROR_WAIT)).toHaveLength(5);
+    expect(state.left).toBe(1000 - 6);
+    expect(result.state.stopReason).toMatch(/^exp-20261216-010000: POST \/pulls answered 403.*; the experiment stays unfinished, and the time left is for the comparison$/);
+    expect(readJson<{ verdict?: string }>(join(dir(root), "experiments", "exp-20261216-010000.json"))?.verdict).toBeUndefined();
+    // Nothing was kept: the comparison is a re-measurement of master, and says so without claiming a gain.
+    const final = readJson<FinalRecord>(join(dir(root), "final.json"))!;
+    expect(final).toMatchObject({ nothingKept: true, keep: null, keptIds: [] });
+    expect(final.reason).toContain("nothing was kept tonight, so these runs only re-measure master against the baseline, and no gain is claimed");
+    expect(final.runs).toHaveLength(3);
+    const morning = readFileSync(join(dir(root), "morning.md"), "utf8");
+    expect(morning).toMatch(/^# Morning report 2026-12-16\n\nNothing was kept tonight; master was re-measured at \d+m\d\ds against the baseline 12m27s, which is not a gain\./);
+    expect(morning).not.toContain("End-of-night comparison:"); // nothing in it needs the person
+    expect(readJson<RemeasureRecord>(join(dir(root), "remeasure.json"))!.runs).toHaveLength(1);
+  });
+
+  it("waits out a permanent error in the comparison until the night's end, then stops with the message; the same command carries on with the same end time", async () => {
+    const root = tmp();
+    const state = { left: 1000 };
+    // Only the comparison's runs are refused; a refused dispatch is found again after 100 ms, as the Timekeeper does after a kill.
+    const refuse = (args: unknown[]) => (args[0] as { label: string }).label.startsWith("night-");
+    const s = setup(nightBuild(root, { visibleWithinMs: 100, instrument: (ports) => ({ gh: failing(ports.gh, "dispatch", "POST /dispatches answered 403: Resource not accessible by personal access token", state, refuse) }) }), SHORT, root);
     const stopped = await s.run();
     expect(stopped.code).toBe(1);
-    expect(stopped.state.fatal).toContain("Resource not accessible by personal access token");
+    expect(stopped.state.fatal).toMatch(/^night-2026-12-16\/final-1: POST \/dispatches answered 403/);
     expect(stopped.state.done).toBeUndefined();
-    expect(state.left).toBe(99); // a permanent error is not repeated
+    // The experiment went through; the comparison waited, 15 minutes at a time, until the end of the night.
+    expect(s.waits.filter((ms) => ms === ERROR_WAIT)).toHaveLength(8);
     expect(s.said.out.join("\n")).toContain("Run the same command again");
-    // A plain morning report says what happened; nothing was kept, so there were no end-of-night runs.
+    expect(s.clock.ms).toBe(at(3).getTime());
     const plain = readFileSync(join(dir(root), "morning.md"), "utf8");
     expect(plain).toContain("The night did not reach its end-of-night comparison");
     expect(plain).toContain("The night stopped on an error that a repeat would not cure");
-    // The token is fixed. The same command, much later, carries on with the end time it had.
+    // The permission is fixed. The same command carries on with the end time it had.
     state.left = 0;
+    s.clock.ms = at(2).getTime();
     const endsAt = stopped.state.endsAt;
-    const again = await s.run({ now: () => at(2) });
+    const again = await s.run();
     expect(again.code).toBe(0);
     expect(again.state.endsAt).toBe(endsAt);
     expect(again.state.startedAt).toBe(stopped.state.startedAt);
     expect(again.state.fatal).toBeUndefined();
     expect(again.state.done).toBe(true);
     expect(readdirSync(join(root, "runs"))).toEqual(["2026-12-16"]);
-    expect(experiments(root)).toHaveLength(2);
-    const dispatches = readJson<{ events: string[] }>(join(root, "github.json"))!.events;
-    expect(dispatches.filter((e) => e === "create-pr:pit-crew/exp-20261216-010000")).toHaveLength(1);
+    const events = readJson<{ events: string[] }>(join(root, "github.json"))!.events;
+    expect(events.filter((e) => e === "create-pr:pit-crew/exp-20261216-010000")).toHaveLength(1);
     // Done: the same command now starts a new night in a folder of its own.
-    const next = await s.run({ now: () => at(23) });
+    s.clock.ms = at(23).getTime();
+    const next = await s.run();
     expect(next.state.date).toBe("2026-12-16-2");
     expect(existsSync(join(root, "runs", "2026-12-16-2", "night.json"))).toBe(true);
   });
@@ -195,31 +271,81 @@ describe("the overnight loop with the fakes", () => {
     expect(sessions.filter((e) => e.type === "start").map((e) => e.sessionId)).toEqual(["exp-20261216-010000-change", "exp-20261216-010000-plant"]);
   });
 
-  it("gives up after 3 restarts and says so", async () => {
+  it("restarts a transient error three times quickly, then waits it out 15 minutes at a time like any other", async () => {
     const root = tmp();
-    const state = { left: 100 };
-    const waits: number[] = [];
-    const s = setup(nightBuild(root, { instrument: (ports) => ({ gh: failing(ports.gh, "createPullRequest", "connect ECONNRESET 140.82.112.5:443", state) }) }), { restartDelayMs: 10, sleep: async (ms) => void waits.push(ms) }, root);
+    const state = { left: 1000 };
+    const s = setup(nightBuild(root, { instrument: (ports) => ({ gh: failing(ports.gh, "createPullRequest", "connect ECONNRESET 140.82.112.5:443", state) }) }), { ...SHORT, restartDelayMs: 10 }, root);
     const result = await s.run();
-    expect(result.code).toBe(1);
-    expect(result.state.fatal).toMatch(/ECONNRESET.*restarted from its checkpoint 3 times/);
-    expect(state.left).toBe(96); // the first try and three restarts
-    expect(waits).toEqual([10, 20, 30]);
+    expect(result.code).toBe(0);
+    expect(s.waits.slice(0, 5)).toEqual([10, 20, 30, ERROR_WAIT, ERROR_WAIT]); // three quick restarts, then the long waits
+    expect(result.state.stopReason).toMatch(/ECONNRESET.*the experiment stays unfinished/);
+    expect(s.said.out.join("\n")).toContain("restart 3 of 3 from its checkpoint");
+    expect(s.said.out.join("\n")).not.toContain("restart 4 of 3");
   });
 
-  it("does not start an experiment that cannot finish, with the end-of-night runs, before the end", async () => {
+  it("starts an experiment only when its estimate fits before the last 45 minutes, which are kept for the comparison", async () => {
     const root = tmp();
     const s = setup(nightBuild(root), { spec: { hours: 1 } }, root);
     const result = await s.run();
     expect(result.code).toBe(0);
-    expect(result.state.stopReason).toMatch(/^not enough time for another experiment: it needs about \d+ minutes and the end-of-night runs \d+, and 60 are left$/);
-    expect(existsSync(join(dir(root), "experiments"))).toBe(true);
+    expect(result.state.stopReason).toMatch(/^not enough time for another experiment: it needs about \d+ minutes, the last 45 minutes are kept for the end-of-night comparison, and 15 remain before them$/);
     expect(experiments(root)).toEqual([]);
-    expect(existsSync(join(root, "github.json"))).toBe(false);
-    expect(readFileSync(join(dir(root), "morning.md"), "utf8")).toContain("Nothing was kept tonight, so the stage time stays at 12m27s");
-    // With the estimates it is given, it does start.
-    const fits = setup(nightBuild(root), { spec: { hours: 1 }, estimateExperiment: () => 20 * 60_000, estimateFinal: () => 20 * 60_000, now: () => at(2) }, root);
+    // No experiment fits: the comparison starts at once, early, and re-measures master since nothing was kept.
+    const labels = (readJson<{ dispatches: { label: string }[] }>(join(root, "github.json"))!).dispatches.map((d) => d.label);
+    expect(labels.slice(0, 3)).toEqual([1, 2, 3].map((i) => `night-2026-12-16/final-${i}`));
+    expect(readJson<FinalRecord>(join(dir(root), "final.json"))).toMatchObject({ nothingKept: true, keep: null, keptIds: [] });
+    expect(readFileSync(join(dir(root), "morning.md"), "utf8")).toContain("Nothing was kept tonight; master was re-measured at");
+    // An experiment that needs 15 minutes fits the 15 minutes before the last 45 of an hour; one of 20 minutes fits a night of 2 hours.
+    expect((await setup(nightBuild(root), { spec: { hours: 1 }, estimateExperiment: () => 15 * 60_000, start: at(2) }, root).run()).state.experiments).toHaveLength(2);
+    const fits = setup(nightBuild(tmp()), { spec: { hours: 2 }, estimateExperiment: () => 20 * 60_000, estimateFinal: () => 20 * 60_000 });
     expect((await fits.run()).state.experiments).toHaveLength(2);
+  });
+
+  it("does not start a re-measuring run that cannot finish before the end, and keeps the one it dispatched", async () => {
+    const root = tmp();
+    const none = setup(nightBuild(root), { ...SHORT, estimateRun: () => 7 * 3_600_000 }, root);
+    await none.run();
+    expect(existsSync(join(dir(root), "remeasure.json"))).toBe(false);
+    expect((readJson<{ dispatches: { label: string }[] }>(join(root, "github.json"))!).dispatches.filter((d) => d.label.includes("/remeasure-"))).toEqual([]);
+    const again = setup(nightBuild(tmp()), SHORT);
+    await again.run();
+    expect(readJson<RemeasureRecord>(join(dir(again.root), "remeasure.json"))!.runs).toHaveLength(1); // the 3 hours of clock after it end the night
+  });
+
+  it("runs the comparison first, early, when the Analyst has no idea: nothing was kept, so master is only re-measured", async () => {
+    const root = tmp();
+    const s = setup(nightBuild(root, { analyst: { costUsd: 0, pick: async () => null } }), {}, root);
+    const result = await s.run();
+    expect(result.state.stopReason).toBe("the Analyst has no more ideas");
+    expect(readJson<FinalRecord>(join(dir(root), "final.json"))).toMatchObject({ nothingKept: true, keep: null });
+    const morning = readFileSync(join(dir(root), "morning.md"), "utf8");
+    expect(morning).toContain("Nothing was kept tonight; master was re-measured at");
+    expect(morning).toContain("which is not a gain.");
+    expect(morning).toContain("Re-measuring master with the time left: 2 more whole-pipeline run(s)");
+    expect(morning).toContain("Nothing needs you.");
+  });
+
+  it("writes a heartbeat at least every heartbeat interval, says what it is doing, and stops when the night is over", async () => {
+    const root = tmp();
+    const s = setup(nightBuild(root), { heartbeatMs: 5 }, root);
+    const result = await s.run();
+    const log = join(dir(root), "log.jsonl");
+    const beats = readJsonLines<LogEvent>(log).filter((e) => e.experiment === "night" && e.step === "heartbeat");
+    expect(beats.length).toBeGreaterThan(3);
+    expect(beats[0]!.result).toMatch(/^starting; 360m00s left to the end of the night \(2026-12-1\dT[\d:.]+Z\); Omega \$0\.00, Tirion \$0\.00, together \$0\.00 of \$15\.00$/);
+    const said = beats.map((e) => e.result).join("\n");
+    expect(said).toMatch(/experiment exp-20261216-010000, step (pick|change|gate|time|inspect|confirm|merge|record); .* left to the end of the night/);
+    expect(said).toMatch(/end-of-night comparison|re-measuring master: night-2026-12-16\/remeasure-1/);
+    expect(said).toMatch(/together \$0\.1\d of \$15\.00/); // the spending so far
+    expect(readFileSync(join(dir(root), "log.md"), "utf8")).toContain("**night** heartbeat: ");
+    // The count in the report is the count in the log; no line is written after the night.
+    const counted = Number(/Heartbeat lines in the log: (\d+)\./.exec(readFileSync(join(dir(root), "morning.md"), "utf8"))![1]);
+    expect(counted).toBeGreaterThan(0);
+    expect(counted).toBeLessThanOrEqual(beats.length);
+    const size = readFileSync(log, "utf8").length;
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(readFileSync(log, "utf8").length).toBe(size);
+    expect(result.code).toBe(0);
   });
 
   it("stops starting work when the spending limit is reached, finishes the experiment in flight and logs the totals", async () => {
@@ -241,16 +367,23 @@ describe("the overnight loop with the fakes", () => {
     expect(log).toMatch(/together \$0\.14 of \$0\.10/);
     expect(log).toContain("the spending limit is reached; writing the plain report without a model call");
     expect(result.state.budgetUsd).toBe(0.1);
+    // The spending limit ends the night after the comparison: no new experiment and no re-measuring runs.
+    expect(readJson<FinalRecord>(join(dir(root), "final.json"))).toMatchObject({ keptIds: ["exp-20261216-010000"] });
+    const labels = (readJson<{ dispatches: { label: string }[] }>(join(root, "github.json"))!).dispatches.map((d) => d.label);
+    expect(labels.filter((l) => l.startsWith("night-2026-12-16/final-"))).toHaveLength(3);
+    expect(labels.filter((l) => l.includes("/remeasure-"))).toEqual([]);
+    expect(existsSync(join(dir(root), "remeasure.json"))).toBe(false);
+    expect(result.state.done).toBe(true);
   });
 
   it("finishes the unfinished experiment of an earlier night first, in the folder where it began", async () => {
     const root = tmp();
     const state = { left: 100 };
-    const broken = setup(nightBuild(root, { instrument: (ports) => ({ gh: failing(ports.gh, "createPullRequest", "answered 403: no", state) }) }), {}, root);
-    expect((await broken.run()).code).toBe(1);
+    const broken = setup(nightBuild(root, { instrument: (ports) => ({ gh: failing(ports.gh, "createPullRequest", "answered 403: no", state) }) }), SHORT, root);
+    expect((await broken.run()).state.stopReason).toMatch(/the experiment stays unfinished/); // it was left unfinished at the end
     state.left = 0;
     // The next evening, another spec: a new night, which still finishes last night's experiment first.
-    const next = setup(nightBuild(root), { spec: { hours: 5 }, now: () => at(23, 0, 17) }, root);
+    const next = setup(nightBuild(root), { spec: { hours: 5 }, start: at(23, 0, 17) }, root);
     const result = await next.run();
     expect(result.state.date).toBe("2026-12-17");
     expect(result.state.experiments[0]).toEqual({ id: "exp-20261216-010000", date: "2026-12-16" });

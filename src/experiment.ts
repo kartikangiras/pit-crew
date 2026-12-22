@@ -1,9 +1,9 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AnalystContext, BugReport, Pitch, ReportSource } from "./agents.ts";
-import { checkDiff, checkPlantedBug, compareCoverage, compareTests } from "./inspector/checks.ts";
+import { checkDiff, checkPlantedBug, diffProblems, compareCoverage, compareTests } from "./inspector/checks.ts";
 import { WHOLE_PIPELINE, partOfJob, targetFor, versionOfJob, type Target } from "./targets.ts";
-import type { Mechanic, MechanicOutcome } from "./mechanic.ts";
+import { DELAY_NOTE, taskFor, type Mechanic, type MechanicOutcome } from "./mechanic.ts";
 import type { CostLedger, EventLog, ExperimentStore, RunDir } from "./store.ts";
 import { applyMeasured, simulateStage, type SimJob } from "./timekeeper/calculator.ts";
 import { jobDurationMs, judgePipeline, judgeRound, runsPerSide, type PipelineRun, type Sample } from "./timekeeper/rules.ts";
@@ -13,12 +13,14 @@ import type {
   CheckOutcome,
   Evidence,
   ExperimentRecord,
+  GateResult,
   GitHubPort,
   InspectionResult,
   RoundResult,
   RunInfo,
   Verdict,
 } from "./types.ts";
+import { isTransient } from "./transient.ts";
 import { shortSummary, sleep } from "./util.ts";
 
 export interface PitchSource {
@@ -151,7 +153,7 @@ export class Experiment {
     const branch = `${this.d.config.branchPrefix}/${id}`;
     const sessionId = `${id}-change`;
     await this.d.checkout.prepareBranch(branch, this.d.config.baseRef);
-    const outcome = await this.d.mechanic.run({ sessionId, prompt: pick.prompt, cwd: this.d.checkout.dir() });
+    const outcome = await this.d.mechanic.run({ sessionId, prompt: taskFor(pick), cwd: this.d.checkout.dir() });
     this.trackCost(id, "change", outcome);
     if (!outcome.ok) {
       this.conclude(id, "YOUR_CALL", outcome.problem ?? "the Mechanic could not finish");
@@ -191,7 +193,10 @@ export class Experiment {
       }
     };
     for (let attempt = 1; ; attempt++) {
-      let gate = await this.d.gh.getGate(pr.number);
+      // The diff check comes first, so that a rejected diff (such as a sleep inside a test job) never reaches CI: its problems
+      // go to the Mechanic as findings, through the same fix loop and its limit.
+      const rejected = await this.diffFindings(branch);
+      let gate: GateResult = rejected.length > 0 ? { state: "failure", findings: rejected } : await this.d.gh.getGate(pr.number);
       warn(gate.notice);
       while (gate.state === "pending") {
         if (Date.now() > deadline) {
@@ -223,7 +228,7 @@ export class Experiment {
       });
       const outcome = await this.d.mechanic.run({
         sessionId,
-        prompt: `The pit-crew-gate check failed. Fix these findings and change nothing else:\n${gate.findings.map((f) => `- ${f}`).join("\n")}`,
+        prompt: `The pit-crew-gate check failed. Fix these findings and change nothing else:\n${gate.findings.map((f) => `- ${f}`).join("\n")}${this.delays(record) ? `\n\n${DELAY_NOTE}` : ""}`,
         cwd: this.d.checkout.dir(),
       });
       this.trackCost(id, `fix-${attempt}`, outcome);
@@ -233,6 +238,15 @@ export class Experiment {
       }
       await this.d.checkout.commitAndPush(branch, `Fix gate findings (attempt ${attempt})\n\nTirion-Session: ${sessionId}`);
     }
+  }
+
+  /** The diff check's problems for the branch against the base, as gate findings. Plain code, no GitHub time. */
+  private async diffFindings(branch: string): Promise<string[]> {
+    return diffProblems(await this.d.checkout.diff(branch, this.d.config.baseRef)).map((problem) => `diff check: ${problem}`);
+  }
+
+  private delays(record: ExperimentRecord): boolean {
+    return (record.pick?.pick.modification.readyAfterMs ?? 0) > 0;
   }
 
   private targetOf(record: ExperimentRecord, round: number): Target {
@@ -568,8 +582,73 @@ export class Experiment {
     const record = this.rec(id);
     if (record.verdict === undefined) this.conclude(id, "YOUR_CALL", "the experiment ended without a verdict");
     const done = this.rec(id);
+    const said = await this.announce(id);
+    if (said !== null) this.d.log.event(id, "pull-request", said, done.change?.pr.url);
     const estimate = done.pick ? `${Math.round(done.pick.estimateMs / 1000)}s` : "none";
     const measured = done.rounds.map((r) => (r.newMedianMs === null ? "n/a" : `${Math.round(r.newMedianMs / 1000)}s vs ${Math.round((r.oldMedianMs ?? 0) / 1000)}s`)).join(", ") || "none";
     return `${done.verdict}: estimate ${estimate}, measured ${measured}`;
   }
+
+  /**
+   * The crew looks after its own pull request once there is a verdict. One comment with a hidden marker, posted only if the
+   * marker is not there yet (a restart reads the comments first); a THROWN_OUT pull request is then closed if it is still open,
+   * and its branch stays. A KEPT one was merged in step 7, so its comment follows the merge. Null when there is no pull request.
+   * An intent is recorded before each write. A failure that a repeat cannot cure is logged and does not undo the verdict.
+   */
+  private async announce(id: string): Promise<string | null> {
+    const record = this.rec(id);
+    const pr = record.change?.pr;
+    if (pr === undefined) return null;
+    const marker = verdictMarker(id);
+    const did: string[] = [];
+    try {
+      if (!(await this.d.gh.listComments(pr.number)).some((body) => body.includes(marker))) {
+        this.d.store.intents(id).set("verdict-comment", new Date().toISOString());
+        await this.d.gh.postComment(pr.number, verdictComment(record, id));
+        did.push("commented");
+      }
+      if (record.verdict === "THROWN_OUT") {
+        this.d.store.intents(id).set("verdict-close", new Date().toISOString());
+        await this.d.gh.closePullRequest(pr.number);
+        did.push("closed if open");
+      }
+    } catch (error) {
+      if (isTransient(error)) throw error; // a restart from the checkpoint repeats this step, and reads the comments first
+      return `could not look after pull request #${pr.number}: ${(error as Error).message}`;
+    }
+    return `pull request #${pr.number}: ${did.join(", ") || "already commented"}`;
+  }
+}
+
+/** The hidden line that says this experiment's verdict is already on its pull request. */
+export const verdictMarker = (id: string): string => `<!-- pit-crew:${id}:verdict -->`;
+
+const clip = (text: string, max = 400): string => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
+
+/** The comment for a pull request: the verdict, the reason, the links to the runs and the Inspector's checks, and what is asked of a person. */
+export function verdictComment(record: ExperimentRecord, id: string): string {
+  const verdict = record.verdict ?? "YOUR_CALL";
+  const out = [verdictMarker(id), `**Pit Crew: ${verdict}** (${id})`, ""];
+  if (record.pick) out.push(`Idea: ${record.pick.pick.idea}`);
+  out.push(`Reason: ${record.verdictReason ?? "none given"}`);
+  if (verdict === "KEPT") {
+    out.push("", "Measured result:");
+    for (const round of record.rounds) out.push(`- Round ${round.round}: ${round.reason}`);
+    out.push("The pull request is merged.");
+  } else if (verdict === "THROWN_OUT") {
+    out.push("", "This pull request is closed without a merge; its branch is kept.");
+  } else {
+    out.push(
+      "",
+      verdict === "BLOCKED"
+        ? "What the crew needs from you: decide whether to fix the failing gate findings by hand and merge this pull request, or to close it."
+        : "What the crew needs from you: decide whether this change should be kept. Read the reason above, then merge this pull request, close it, or leave it for the crew to try again.",
+      "This pull request stays open.",
+    );
+  }
+  const runs = [...new Set(record.rounds.flatMap((round) => round.runUrls))];
+  if (runs.length > 0) out.push("", "Runs:", ...runs.map((url) => `- ${url}`));
+  const checks = record.inspection?.checks ?? [];
+  if (checks.length > 0) out.push("", "Inspector's checks:", ...checks.map((check) => `- ${check.name}: ${check.pass ? "passed" : "FAILED"}: ${clip(check.detail)}`));
+  return out.join("\n");
 }

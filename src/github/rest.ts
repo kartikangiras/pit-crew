@@ -39,6 +39,8 @@ export interface RestOptions {
   maxWaitMs?: number;
   /** After a dispatch that failed without an answer, how long to wait before looking for its run. Default 15 seconds. */
   dispatchCheckMs?: number;
+  /** Comments and closing are only for pull requests whose head branch starts with `<prefix>/`. Default `pit-crew`. */
+  branchPrefix?: string;
 }
 
 // The fields of GitHub's JSON that are read.
@@ -105,7 +107,7 @@ interface RawIssue {
 /** The fine-grained token permission a call needs, by its path. */
 export function permissionFor(method: string, path: string): string {
   const write = method === "GET" ? "read" : "write";
-  if (/\/pulls(\/|$)/.test(path)) return `Pull requests: ${write}`;
+  if (/\/pulls(\/|$)/.test(path) || /\/issues\/\d+\/comments/.test(path)) return `Pull requests: ${write}`;
   if (/\/actions\//.test(path)) return `Actions: ${write}`;
   if (/\/check-runs/.test(path)) return "Checks: read";
   return `Contents: ${write}`;
@@ -168,6 +170,7 @@ export class GitHubRest implements GitHubPort {
   private readonly maxAttempts: number;
   private readonly maxWaitMs: number;
   private readonly dispatchCheckMs: number;
+  private readonly branchPrefix: string;
   private readonly repoPath = `/repos/${OWNER}/${REPO}`;
   private runs = new Map<number, RunInfo>();
   private listedAt: number | null = null;
@@ -189,6 +192,7 @@ export class GitHubRest implements GitHubPort {
     this.maxAttempts = options.maxAttempts ?? 5;
     this.maxWaitMs = options.maxWaitMs ?? 120_000;
     this.dispatchCheckMs = options.dispatchCheckMs ?? 15_000;
+    this.branchPrefix = options.branchPrefix ?? "pit-crew";
   }
 
   private redact(text: string): string {
@@ -292,7 +296,8 @@ export class GitHubRest implements GitHubPort {
     for (let page = 0; url !== null && page < MAX_PAGES; page++) {
       const res: Response = await this.send("GET", url);
       if (!res.ok) return this.fail("GET", res, url);
-      out.push(...(((await res.json()) as Record<string, T[]>)[key] ?? []));
+      const body = (await res.json()) as unknown;
+      out.push(...((Array.isArray(body) ? (body as T[]) : (body as Record<string, T[]>)[key]) ?? [])); // a bare array has no key
       url = nextLink(res.headers.get("link"));
       if (url !== null && new URL(url).origin !== this.api) throw new Error(`a next page on another server: ${this.redact(new URL(url).origin)}`);
     }
@@ -451,6 +456,50 @@ export class GitHubRest implements GitHubPort {
     if (pr.base.ref !== BASE_BRANCH) throw new Error(`pull request ${prNumber} is for ${pr.base.ref}; only ${BASE_BRANCH} may be merged`);
     if (this.toPull(pr).merged) return;
     await this.json("PUT", `${this.repoPath}/pulls/${prNumber}/merge`, { merge_method: "merge" });
+  }
+
+  /** Only the crew's own pull requests: the head branch starts with the branch prefix. */
+  private async crewPull(prNumber: number): Promise<RawPull> {
+    const pr = await this.json<RawPull>("GET", `${this.repoPath}/pulls/${prNumber}`);
+    if (!pr.head.ref.startsWith(`${this.branchPrefix}/`)) throw new Error(`pull request ${prNumber} is not one of the crew's: its branch does not start with ${this.branchPrefix}/`);
+    return pr;
+  }
+
+  async listComments(prNumber: number): Promise<string[]> {
+    await this.crewPull(prNumber);
+    return this.commentBodies(prNumber);
+  }
+
+  private async commentBodies(prNumber: number): Promise<string[]> {
+    const comments = await this.pages<{ body?: string }>(`${this.repoPath}/issues/${prNumber}/comments?per_page=100`, "");
+    return comments.map((comment) => comment.body ?? "");
+  }
+
+  /**
+   * One comment, redacted of secrets. A 5xx or a reset may come after GitHub stored it, so it is not repeated blindly:
+   * the comments are read again, and the post counts as done when this text is among them. A rate limit is waited out.
+   */
+  async postComment(prNumber: number, body: string): Promise<void> {
+    await this.crewPull(prNumber);
+    const text = this.redact(body);
+    const path = `${this.repoPath}/issues/${prNumber}/comments`;
+    try {
+      const res = await this.send("POST", path, { body: text }, true, false);
+      if (!res.ok) await this.fail("POST", res, path);
+      await res.arrayBuffer().catch(() => undefined);
+    } catch (error) {
+      if (!(error instanceof UncertainRequestError)) throw error;
+      const same = (b: string) => b.replace(/\r\n/g, "\n").trim() === text.trim();
+      if ((await this.commentBodies(prNumber)).some(same)) return;
+      throw error;
+    }
+  }
+
+  /** PATCH state closed, after looking that the pull request is still open; the branch is kept. */
+  async closePullRequest(prNumber: number): Promise<void> {
+    const pr = await this.crewPull(prNumber);
+    if (pr.state !== "open") return;
+    await this.json("PATCH", `${this.repoPath}/pulls/${prNumber}`, { state: "closed" });
   }
 
   /** Pending until the pull request's latest commit has the gate's check run; a check on an older commit says nothing. */

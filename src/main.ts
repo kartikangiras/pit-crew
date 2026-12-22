@@ -117,7 +117,7 @@ export function realDeps(options: RealOptions): DepsFactory {
     if (!hasGit(forkDir)) throw new Error(`${forkDir} is not a git checkout of the fork`);
     const config = realConfig(env, { runsRoot, ...(idea === undefined ? {} : { idea }) });
     const store = new ExperimentStore(runDir);
-    const gh = new GitHubRest({ token, ...(options.apiBase ? { apiBase: options.apiBase } : {}), ...(options.sonarBase ? { sonarBase: options.sonarBase } : {}) });
+    const gh = new GitHubRest({ token, branchPrefix: config.branchPrefix, ...(options.apiBase ? { apiBase: options.apiBase } : {}), ...(options.sonarBase ? { sonarBase: options.sonarBase } : {}) });
     return {
       gh,
       checkout: new GitCheckout(forkDir, token),

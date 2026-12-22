@@ -2,6 +2,8 @@ import type { Modification } from "../types.ts";
 import { median, seededRandom } from "../util.ts";
 
 export const DEFAULT_SETUP_MS = 120_000;
+/** What a timer job spends starting up, besides the delay it waits. */
+export const TIMER_STARTUP_MS = 15_000;
 
 export interface SimJob {
   name: string;
@@ -67,13 +69,19 @@ function indexesReady(waiting: readonly { ready: number }[], now: number): numbe
 export function applyModification(jobs: readonly SimJob[], mod: Modification): SimJob[] {
   const pattern = new RegExp(mod.match);
   const out: SimJob[] = [];
+  const delay = mod.readyAfterMs ?? 0;
+  // A delay made through `needs:` leaves the delayed jobs without a machine until the timer is done. Any other delay (a sleep
+  // inside the job) holds the job's machine for the whole wait: the job is ready at its normal time and takes the delay longer.
+  const throughNeeds = delay > 0 && mod.delayVia === "needs";
+  let matched = false;
   for (const job of jobs) {
     if (!pattern.test(job.name)) {
       out.push({ ...job });
       continue;
     }
-    const ready = (job.readyMs ?? 0) + (mod.readyAfterMs ?? 0);
-    const base = mod.durationMs ?? job.durationMs * (mod.scale ?? 1);
+    matched = true;
+    const ready = (job.readyMs ?? 0) + (throughNeeds ? delay : 0);
+    const base = (mod.durationMs ?? job.durationMs * (mod.scale ?? 1)) + (delay > 0 && !throughNeeds ? delay : 0);
     const parts = mod.split ?? 1;
     if (parts <= 1) {
       out.push({ ...job, durationMs: base, readyMs: ready });
@@ -85,6 +93,10 @@ export function applyModification(jobs: readonly SimJob[], mod: Modification): S
     for (let part = 1; part <= parts; part++) {
       out.push({ ...job, name: `${job.name} (part ${part}/${parts})`, durationMs: setup + (base - setup) / parts, readyMs: ready });
     }
+  }
+  // The one timer job: ready at 0, holding a machine for the delay plus its start-up.
+  if (throughNeeds && matched) {
+    out.push({ name: `timer (wait ${Math.round(delay / 1000)}s)`, durationMs: delay + TIMER_STARTUP_MS, readyMs: 0 });
   }
   return out;
 }

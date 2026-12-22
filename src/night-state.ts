@@ -49,25 +49,44 @@ export interface NightState {
   /** A permanent error stopped the night: what it said. */
   fatal?: string;
   done?: boolean;
+  /** When the night's work ended (before the report was written): with `startedAt` it gives how long the night ran. */
+  finishedAt?: string;
+}
+
+/** One whole-pipeline run of master in the end-of-night comparison or a re-measurement. */
+export interface MasterRun {
+  url: string;
+  id: number;
+  conclusion: string | null;
+  usable: boolean;
+  stageMs: number | null;
 }
 
 /** What the end-of-night comparison found, saved as `final.json`. */
 export interface FinalRecord {
   ranAt: string;
-  /** Nothing was kept tonight, so master is what it was. */
+  /** Old records only: nothing was kept, so the comparison was skipped. The comparison now always runs. */
   skipped: boolean;
+  /** Nothing was kept tonight, so the runs only re-measure master against the baseline; no gain is claimed. */
+  nothingKept?: boolean;
   keptIds: string[];
   beforeMs: number;
   afterMs: number | null;
   worstWaitMs: number | null;
   keep: boolean | null;
   reason: string;
-  runs: { url: string; id: number; conclusion: string | null; usable: boolean; stageMs: number | null }[];
+  runs: MasterRun[];
+}
+
+/** The runs that re-measure master with the time left after the comparison, saved as `remeasure.json`. */
+export interface RemeasureRecord {
+  runs: MasterRun[];
 }
 
 export const nightFile = (dir: string): string => join(dir, "night.json");
 export const finalFile = (dir: string): string => join(dir, "final.json");
 export const morningFile = (dir: string): string => join(dir, "morning.md");
+export const remeasureFile = (dir: string): string => join(dir, "remeasure.json");
 
 export const loadNight = (dir: string): NightState | null => readJson<NightState>(nightFile(dir));
 export const saveNight = (dir: string, state: NightState): void => writeJsonAtomic(nightFile(dir), state);

@@ -274,7 +274,7 @@ describe("6. the crew as its own process", () => {
 describe("7. start order", () => {
   const stage = (mods: Parameters<typeof applyModifications>[1]) => simulateStage(applyModifications(jobTable(), mods), { trials: 600 });
   const split = { match: "oracle|sap", split: 2 }; // start-up repeated per part = what the job spends outside its tests
-  const slowStart = { match: "^(?!.*(oracle|sap|mssql|cockroachdb|spanner))", readyAfterMs: 60_000 };
+  const slowStart = { match: "^(?!.*(oracle|sap|mssql|cockroachdb|spanner))", readyAfterMs: 60_000, delayVia: "needs" as const }; // a delay is made through needs: on a timer job
   it("estimates a start-order idea as faster than no change", () => {
     const none = simulateStage(jobTable(), { trials: 600 });
     const after = stage([split]);
@@ -289,13 +289,13 @@ describe("7. start order", () => {
   });
   it("lets a pipeline idea through the Analyst's calculator check and rejects one that changes nothing", async () => {
     const good = { ...PICK, kind: "pipeline", modification: { ...slowStart, split: 1 } };
-    const goodModel = functionModel({ id: "m1", respond: () => JSON.stringify({ ...good, modification: { match: slowStart.match, readyAfterMs: 60_000 } }) });
+    const goodModel = functionModel({ id: "m1", respond: () => JSON.stringify({ ...good, modification: { match: slowStart.match, readyAfterMs: 60_000, delayVia: "needs" } }) });
     const base = jobTable();
     const withSplit = applyModifications(base, [split]);
     const pitch = await new Analyst({ id: goodModel.id, providers: [goodModel] }).pick({ jobs: withSplit, backlog: [], history: [] });
     expect(pitch?.pick.kind).toBe("pipeline");
     expect(pitch!.estimateMs).toBeLessThan(pitch!.baselineMs);
-    const useless = functionModel({ id: "m2", respond: () => JSON.stringify({ ...good, modification: { match: "no-such-job", readyAfterMs: 60_000 } }) });
+    const useless = functionModel({ id: "m2", respond: () => JSON.stringify({ ...good, modification: { match: "no-such-job", readyAfterMs: 60_000, delayVia: "needs" } }) });
     expect(await new Analyst({ id: useless.id, providers: [useless] }).pick({ jobs: base, backlog: [], history: [] })).toBeNull();
     expect(estimateChange(base, [slowStart]).estimateMs).toBeLessThan(estimateChange(base, []).estimateMs);
   });

@@ -86,12 +86,27 @@ pnpm run crew -- --hours 8               # the overnight loop for 8 hours (or un
 pnpm run crew -- --until 06:30           # the same, until the next 06:30 local time
 ```
 
-The overnight loop finishes any unfinished experiment first, then runs experiments one after another. It starts none that
-cannot finish, with the end-of-night runs, before the limit; it stops starting work when Omega's and Tirion's cost reach
-`BUDGET_USD`; and it restarts a workflow that failed on a transient error (connection, 5xx, rate limit, Tirion's exit 75)
-from its checkpoint, three times at most. A permanent error, such as a 403 about the token's permissions, stops it with the
-message. At the end it runs master three times as a whole pipeline against the baseline and the Reporter writes
-`runs/<date>/morning.md`. The same command after a kill carries on, with the same end time.
+The overnight loop finishes any unfinished experiment first, then runs experiments one after another, and never ends before
+the end time from `--hours` or `--until` unless `BUDGET_USD` is reached. The last 45 minutes are kept for the end-of-night
+comparison: an experiment starts only if its estimate fits before them. When none fits (or the Analyst has no more ideas) the
+comparison starts at once: three whole-pipeline runs of master against the baseline. With nothing kept they only re-measure
+master, and the report says so without claiming a gain. The time left after it goes to more runs of master
+(`night-<date>/remeasure-<n>`), one at a time, each started only if it can finish before the end. When the spending limit is
+reached no new experiment starts; the one in flight finishes, the comparison runs and the night ends.
+A transient error (connection, 5xx, rate limit, Tirion's exit 75) restarts the workflow from its checkpoint, three times
+quickly; any other error, such as a 403 about the token's permissions, is logged and waited out for 15 minutes, again and
+again, until the end time. A heartbeat line (what the crew is doing, time left, spending) goes to `log.md` and `log.jsonl` at
+least every 10 minutes. The Reporter writes `runs/<date>/morning.md`, with when the night began, ended and how long it ran, the
+re-measuring runs and their median, and the heartbeat count. The same command after a kill carries on, with the same end time.
+
+The crew looks after its own pull requests on the fork (branches starting with `pit-crew/`): once there is a verdict it posts
+one comment (marked `<!-- pit-crew:<id>:verdict -->`, so a restart never posts twice). A THROWN_OUT pull request is then closed
+(the branch stays); YOUR_CALL and BLOCKED stay open with a comment saying what is asked of you; KEPT gets the measured result.
+
+A job is delayed only by making it depend (`needs:`) on a short timer job; a `sleep`, `Start-Sleep` or `timeout` inside a test
+job holds its machine for the whole wait, so the diff check rejects it right after the change, before the gate, and sends it to
+the Mechanic as a finding. The Analyst sets `delayVia: "needs"` for a delay, and the calculator then counts the delayed jobs as
+holding no machine and adds one timer job.
 
 ## Latest morning report
 
