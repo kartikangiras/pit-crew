@@ -199,7 +199,11 @@ export async function runCheck(options: CheckOptions): Promise<number> {
         headers: { accept: "application/vnd.github+json", authorization: `Bearer ${token}`, "user-agent": "pit-crew", "x-github-api-version": "2022-11-28" },
         signal: AbortSignal.timeout(30_000),
       });
-      if (res.ok) existing = ((await res.json()) as { number?: number }[])[0]?.number ?? null;
+      if (res.ok) {
+        // The number goes into a URL path: only a positive safe integer is accepted, anything else counts as no pull request found.
+        const number = Number(((await res.json()) as { number?: unknown }[])[0]?.number);
+        existing = Number.isSafeInteger(number) && number > 0 ? number : null;
+      }
     } catch {
       existing = null;
     }

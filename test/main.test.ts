@@ -585,6 +585,16 @@ else process.exit(2);
     const unreadable = await check(settings(), { routes: { ...good(), [`GET ${R}/pulls`]: { status: 500 } } });
     expect(unreadable.text).toContain("warn  no pull request");
   });
+  it("does not put a pull request number that is not a positive integer into a path: it warns and makes no comment probe", async () => {
+    for (const number of ["7/../../x", "../admin", 0, -3, 1.5, 1e300, null, "", "abc", {}]) {
+      const before = writes.length;
+      const result = await check(settings(), { routes: { ...good(), [`GET ${R}/pulls`]: { json: [{ number }] } } });
+      const label = JSON.stringify(number);
+      expect(result.code, label).toBe(0);
+      expect(result.text, label).toContain("warn  no pull request of kartikangiras/typeorm could be read, so Pull requests: write for comments is not proven");
+      expect(writes.slice(before).filter((w) => w.includes("/issues/")), label).toEqual([]);
+    }
+  });
   it("fails when GitHub says Actions is disabled, or a 422 says anything else, and a 404 proves nothing", async () => {
     const off = { status: 422, json: { message: "Actions has been disabled for this repository." } };
     const disabled = await check(settings(), { routes: { ...good(), [`${R}/actions/workflows/tests.yml/dispatches`]: off } });
