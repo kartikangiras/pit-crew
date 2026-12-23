@@ -46,6 +46,30 @@ node src/fakes/night-child.ts "$DEMO" '{}' 1500
 
 All of this, for hundreds of moments and several kills in a row, is `pnpm run kill-test`.
 
+## A real test: 23 December 2026, with `--once`
+
+This was done for real, with the real GitHub, Tirion and models. The crew ran `pnpm run crew -- --once`, recorded with `script`
+(`part1.rec` and `part2.rec`; not published). The experiment was `exp-20261223-071000`. Its crew log is
+[nights/2026-12-23-once/log.md](nights/2026-12-23-once/log.md).
+
+| Time (IST) | What happened |
+|---|---|
+| 07:25:05 | Before the kill: run 51222881641 (label `exp-20261223-071000/pipeline-1`) was queued. The `pipeline-old` run was completed. |
+| 07:25:07 | `kill -9` on the crew (process 67096). The crew process was gone. |
+| 07:25:12 | The same command again. It printed "finishing the unfinished experiment exp-20261223-071000". |
+| 07:30:24 | Five minutes later there was still exactly one run with the label `pipeline-1`: run 51222881641, now in progress. The crew was running again (`node src/main.ts -- --once`). |
+| 08:26 | The experiment ended THROWN_OUT. |
+
+The timing round passed: median 673 s against the 701 s baseline. The Inspector's same-code-covered check then found that 1 of
+147,929 driver lines was no longer covered (`src\util\DateUtils.ts:369`). The crew posted its verdict comment on fork pull request
+[#22](https://github.com/kartikangiras/typeorm/pull/22) and closed it by itself.
+
+Counted after the experiment ended (08:27:34): 5 runs labelled `exp-20261223-071000/*`, with 5 different labels (`pipeline-old`,
+`pipeline-1`, `pipeline-2`, `pipeline-3`, `plant`), and 1 pull request for the branch `pit-crew/exp-20261223-071000`, with one
+marked verdict comment. Nothing was started twice.
+
+The THROWN_OUT verdict came from a line that depends on the clock; see "Known limits" in the [README](../README.md#results).
+
 ## On a real night
 
 ```sh

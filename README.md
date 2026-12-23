@@ -43,6 +43,61 @@ flowchart TB
   night --> Reporter --> morning["runs/date/morning.md"]
 ```
 
+## Results
+
+### Night 2 (22–23 December 2026): one change kept
+
+It ran 7 h 28 min, from 23:35:56 to 07:04 IST (18:05:56Z to 01:34Z): 9 experiments, 1 kept, $3.30 of the $15 limit.
+Records: [log](docs/nights/2026-12-22/log.md), [morning report](docs/nights/2026-12-22/morning.md).
+
+**KEPT: the Oracle test job split in two.** Round 1 measured 352 s against 543 s, the confirm round 417 s against 501 s. It
+passed the gate and all four Inspector checks, including a planted bug caught in the changed job. It was merged as fork pull
+request [#13](https://github.com/kartikangiras/typeorm/pull/13).
+
+**End of night:** three whole-pipeline runs of master with the change. The median is 10m53s against the 11m41s baseline
+(6.8% less). No Oracle or SAP job waited more than 19 s.
+
+**Thrown out:**
+
+- Seven "start the long jobs first" changes (#14 and #16 to #21). Six of them failed at their own delay step: the Mechanic put
+  a `sleep` step before `actions/checkout`, in jobs whose default working directory does not exist yet, so the step itself
+  failed. #17 added `continue-on-error: true` to hide such a failure. The Inspector's diff-clean check caught it.
+- The SAP split, twice over the two nights (#6 and #15): it lost covered lines, and a planted bug passed.
+
+### Night 1 (20–21 December 2026): nothing kept
+
+It ran 21:25 to 02:02 IST, 4 h 37 min, $2.61, 8 experiments, nothing kept. It stopped too early, and most of its failures
+were the crew's own. It showed four faults in the crew, fixed in pit-crew pull requests [#6](https://github.com/kartikangiras/pit-crew/pull/6) and [#7](https://github.com/kartikangiras/pit-crew/pull/7):
+
+- A caught planted bug was misread because of TypeORM's `all-passed` job.
+- Pipeline changes were inspected against expired artifacts.
+- The time estimates were about twice the real times, so the night stopped with 2 h 23 min left.
+- Nothing made a night run its full length; now it always does, with a heartbeat line in the log at least every 10 minutes.
+
+Records: [log](docs/nights/2026-12-20/log.md), [morning report](docs/nights/2026-12-20/morning.md).
+
+### The pull-the-plug experiment (23 December, morning)
+
+The crew ran `--once` and was killed with `kill -9` at 07:25:07 IST while the change's first whole-pipeline run was queued. It was restarted at 07:25:12 and finished the same experiment: 5 runs with 5 different labels and 1 pull request, nothing started twice. Its verdict was THROWN_OUT on the flaky line under Known limits, and the crew closed fork pull request [#22](https://github.com/kartikangiras/typeorm/pull/22) itself with one comment. The full account is in [docs/pull-the-plug.md](docs/pull-the-plug.md).
+The crew's log of that experiment is [docs/nights/2026-12-23-once/log.md](docs/nights/2026-12-23-once/log.md).
+
+### Known limits
+
+- **Flaky lines.** same-code-covered counts a line lost when every old run covered it. `src/util/DateUtils.ts:369` is the
+  10–99 ms branch of `formatMilliseconds`, so whether a run covers it depends on the clock. It tripped this check on
+  23 December, and also in #17 on 22–23 December. With a single old run, such a line can throw out an honest change. The check
+  is kept strict on purpose.
+- **The pipeline baseline.** Pipeline changes are timed against the fixed 19 December baseline (701 s, before the Oracle split
+  was kept), not against the current master.
+- **The Reporter's report.** On both nights the Reporter's text was cut part-way, so the report check refused it and `morning.md` is the plain report, written by plain code from the same facts. Omega's Anthropic provider capped the answer at 4,096 tokens whatever the crew asked for. This is fixed in pit-crew pull request [#8](https://github.com/kartikangiras/pit-crew/pull/8), after the second night.
+
+## Links
+
+- SonarQube Cloud project: <https://sonarcloud.io/project/overview?id=kartikangiras_pit-crew>
+- The fork: <https://github.com/kartikangiras/typeorm>
+- Its pull requests: <https://github.com/kartikangiras/typeorm/pulls>
+- Night logs: [docs/nights](docs/nights)
+
 ## How a change is made and merged
 
 Tirion makes every change, and only Tirion: the Mechanic starts it headless, in its own checkout of the fork, with a fixed
@@ -107,12 +162,6 @@ A job is delayed only by making it depend (`needs:`) on a short timer job; a `sl
 job holds its machine for the whole wait, so the diff check rejects it right after the change, before the gate, and sends it to
 the Mechanic as a finding. The Analyst sets `delayVia: "needs"` for a delay, and the calculator then counts the delayed jobs as
 holding no machine and adds one timer job.
-
-## Latest morning report
-
-<!-- morning-headline -->
-No night run yet.
-<!-- /morning-headline -->
 
 ## Are the calculator and the Inspector right?
 
