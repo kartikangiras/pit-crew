@@ -1,0 +1,903 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nightwarden: agents that keep watch over CI</title>
+<meta name="description" content="Nightwarden: a team of Omega agents and Tirion that made TypeORM's test stage faster overnight, unattended, and proved every speed-up is honest.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Nightwarden: agents that keep watch over CI">
+<meta property="og:description" content="Agents that keep watch over your CI all night, and prove every speed-up is honest.">
+<meta name="theme-color" content="#05070f">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M21 4a12 12 0 1 0 7 21A10 10 0 0 1 21 4z' fill='%23f5b84b'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&amp;family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap">
+<style>
+/* ---------- Tokens ---------- */
+:root {
+  color-scheme: dark;
+  --bg-top: #05070f;
+  --bg-bottom: #0b1124;
+  --text: #e6e9f2;
+  --muted: #8a93a8;
+  --amber: #f5b84b;
+  --teal: #2dd4bf;
+  --violet: #8b5cf6;
+  --kept: #22c55e;
+  --out: #ef4444;
+  --out-text: #f87171;
+  --glass: rgba(255, 255, 255, 0.045);
+  --hairline: rgba(255, 255, 255, 0.12);
+  --radius: 18px;
+  --font-display: "Space Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-text: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+/* ---------- Base ---------- */
+*, *::before, *::after { box-sizing: border-box; }
+html { background: var(--bg-top); }
+body {
+  margin: 0;
+  min-height: 100vh;
+  overflow-x: hidden;
+  color: var(--text);
+  font-family: var(--font-text);
+  font-size: 1rem;
+  line-height: 1.6;
+  background: linear-gradient(180deg, var(--bg-top) 0%, var(--bg-bottom) 100%);
+  background-attachment: fixed;
+}
+img { max-width: 100%; height: auto; display: block; }
+a { color: var(--amber); text-underline-offset: 3px; }
+a:hover { color: #ffd488; }
+h1, h2, h3 { font-family: var(--font-display); line-height: 1.15; margin: 0; }
+p { margin: 0 0 1rem; }
+code { font-family: var(--font-mono); font-size: 0.9em; }
+:focus-visible { outline: 3px solid var(--amber); outline-offset: 3px; border-radius: 6px; }
+.skip {
+  position: absolute; left: 16px; top: -64px; z-index: 100;
+  background: var(--amber); color: #05070f; padding: 10px 16px; border-radius: 8px; font-weight: 600;
+}
+.skip:focus { top: 12px; }
+.wrap { width: 100%; max-width: 1180px; margin: 0 auto; padding: 0 16px; }
+
+/* ---------- Hero ---------- */
+.hero {
+  position: relative; min-height: calc(100vh - 57px); overflow: hidden;
+  display: flex; flex-direction: column; justify-content: center;
+  padding: 72px 0 48px; text-align: center;
+}
+.hero > .wrap { position: relative; z-index: 3; }
+.stars-layer { position: absolute; inset: 0; z-index: 0; pointer-events: none; }
+#stars { display: block; width: 100%; height: 100%; }
+.aurora { position: absolute; border-radius: 50%; filter: blur(80px); opacity: 0.35; z-index: 1; pointer-events: none; }
+.aurora-a {
+  width: 60vw; height: 40vh; left: -10vw; top: 10vh;
+  background: radial-gradient(circle, var(--teal) 0%, transparent 70%);
+  animation: drift-a 40s ease-in-out infinite alternate;
+}
+.aurora-b {
+  width: 55vw; height: 45vh; right: -12vw; top: 30vh;
+  background: radial-gradient(circle, var(--violet) 0%, transparent 70%);
+  animation: drift-b 50s ease-in-out infinite alternate;
+}
+.grain { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; opacity: 0.07; pointer-events: none; }
+.moon {
+  position: relative; width: 140px; height: 140px; margin: 0 auto 32px; border-radius: 50%;
+  background:
+    radial-gradient(ellipse 30% 22% at 38% 36%, rgba(96, 104, 132, 0.3) 0%, transparent 100%),
+    radial-gradient(ellipse 22% 28% at 60% 58%, rgba(96, 104, 132, 0.24) 0%, transparent 100%),
+    radial-gradient(ellipse 26% 16% at 48% 74%, rgba(96, 104, 132, 0.2) 0%, transparent 100%),
+    radial-gradient(ellipse 16% 20% at 70% 30%, rgba(96, 104, 132, 0.18) 0%, transparent 100%),
+    radial-gradient(ellipse 18% 14% at 28% 62%, rgba(96, 104, 132, 0.16) 0%, transparent 100%),
+    radial-gradient(circle at 36% 32%, #fffdf3 0%, #ebe9dc 50%, #bfc3d2 100%);
+  box-shadow: inset -22px -16px 40px rgba(14, 18, 40, 0.6), inset 8px 6px 22px rgba(255, 255, 245, 0.18), 0 0 30px 4px rgba(245, 232, 190, 0.3);
+}
+.moon::before {
+  content: ""; position: absolute; inset: -70%; z-index: -1; border-radius: 50%; pointer-events: none;
+  background: radial-gradient(circle, rgba(245, 232, 190, 0.22) 0%, rgba(139, 92, 246, 0.1) 35%, transparent 65%);
+  animation: breathe 9s ease-in-out infinite alternate;
+}
+.wordmark {
+  font-size: clamp(1.9rem, 9.6vw, 7rem); font-weight: 700; letter-spacing: clamp(0.06em, 1.1vw, 0.3em);
+  white-space: nowrap;
+}
+.tagline { font-family: var(--font-display); font-weight: 500; font-size: clamp(1.15rem, 3vw, 1.75rem); max-width: 34ch; margin: 20px auto 12px; line-height: 1.3; text-wrap: balance; }
+.sub { color: var(--muted); max-width: 56ch; margin: 0 auto 28px; }
+.buttons { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; margin-bottom: 40px; }
+.btn {
+  display: inline-block; padding: 12px 22px; border-radius: 999px; font-weight: 600; text-decoration: none;
+  border: 1px solid var(--hairline); color: var(--text); background: var(--glass);
+  -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
+  transition: transform 0.2s, box-shadow 0.2s, border-color 0.2s;
+}
+.btn:hover { color: var(--text); border-color: var(--teal); box-shadow: 0 0 24px rgba(45, 212, 191, 0.3); transform: translateY(-2px); }
+.btn-primary { background: var(--amber); color: #05070f; border-color: var(--amber); }
+.btn-primary:hover { color: #05070f; border-color: #ffd488; box-shadow: 0 0 28px rgba(245, 184, 75, 0.5); }
+.stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; text-align: left; }
+.stats .stat:last-child { grid-column: 1 / -1; }
+.stat { display: flex; flex-direction: column; padding: 18px; }
+.stat-value { display: block; white-space: nowrap; margin-bottom: 6px; font-family: var(--font-mono); font-weight: 500; font-size: clamp(1.9rem, 4vw, 2.6rem); line-height: 1.1; color: var(--amber); }
+.unit { font-size: 0.45em; color: var(--muted); }
+.stat-label { display: block; font-weight: 600; }
+.small { display: block; color: var(--muted); font-size: 0.85rem; line-height: 1.4; margin-top: 4px; }
+
+/* ---------- Sections and cards ---------- */
+/* Sections: faint glow over a dotted grid, gradient hairline on top */
+section { position: relative; isolation: isolate; padding: 96px 0; scroll-margin-top: 72px; }
+section:nth-of-type(odd) { --glow: rgba(45, 212, 191, 0.07); }
+section:nth-of-type(even) { --glow: rgba(139, 92, 246, 0.07); }
+section::before {
+  content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  background-image: radial-gradient(ellipse 70% 60% at 50% 0%, var(--glow), transparent 70%), radial-gradient(rgba(255, 255, 255, 0.06) 1px, transparent 1px);
+  background-size: auto, 28px 28px;
+}
+section::after {
+  content: ""; position: absolute; top: 0; left: 0; right: 0; height: 1px; pointer-events: none;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.18), transparent);
+}
+.eyebrow { margin: 0 0 8px; font-family: var(--font-mono); font-size: 0.8rem; letter-spacing: 0.14em; color: var(--amber); }
+
+/* ---------- Top bar ---------- */
+.topbar {
+  position: sticky; top: 0; z-index: 50; background: rgba(5, 7, 15, 0.6); border-bottom: 1px solid var(--hairline);
+  -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px);
+}
+.bar-inner { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 56px; }
+.brand { display: flex; align-items: center; gap: 8px; color: var(--text); text-decoration: none; font-family: var(--font-display); font-weight: 700; letter-spacing: 0.08em; }
+.brand:hover { color: var(--text); }
+.brand svg { width: 22px; height: 22px; flex: none; }
+.nav { display: none; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.nav a { display: block; padding: 8px 10px; border-radius: 8px; color: var(--muted); text-decoration: none; font-size: 0.9rem; }
+.nav a:hover { color: var(--text); background: rgba(255, 255, 255, 0.06); }
+.btn-small { padding: 8px 16px; font-size: 0.9rem; }
+.section-title { font-size: clamp(1.6rem, 4vw, 2.4rem); margin-bottom: 12px; }
+.lede { color: var(--muted); max-width: 70ch; margin-bottom: 32px; }
+.card {
+  background: var(--glass); border: 1px solid var(--hairline); border-radius: var(--radius); padding: 24px;
+  -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+  transition: box-shadow 0.3s, border-color 0.3s;
+}
+.card:hover { border-color: rgba(245, 184, 75, 0.5); box-shadow: 0 0 36px rgba(245, 184, 75, 0.12); }
+.card-teal:hover { border-color: rgba(45, 212, 191, 0.5); box-shadow: 0 0 36px rgba(45, 212, 191, 0.14); }
+.grid { display: grid; gap: 16px; }
+.grid-3 { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+.grid-5 { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
+.figure { border-radius: var(--radius); border: 1px solid var(--hairline); background: rgba(255, 255, 255, 0.03); padding: 12px; }
+.mt { margin-top: 24px; }
+
+/* ---------- Timeline ---------- */
+.dash-note { color: var(--muted); font-size: 0.9rem; margin-top: 16px; }
+.timeline-wrap { display: none; padding: 24px; }
+.track-area { margin: 0 24px; }
+.track { position: relative; height: 104px; border-bottom: 1px solid var(--hairline); overflow: visible; }
+.tick { position: absolute; bottom: 0; height: 100%; border-left: 1px dashed rgba(255, 255, 255, 0.08); }
+.tick span { position: absolute; bottom: -28px; left: 0; transform: translateX(-50%); font-family: var(--font-mono); font-size: 0.75rem; color: var(--muted); }
+.bar {
+  position: absolute; top: 36px; height: 52px; padding: 0; min-width: 6px; border: 0; border-radius: 8px;
+  font-family: var(--font-mono); font-weight: 500; font-size: 0.85rem; color: #05070f; cursor: pointer;
+  box-shadow: 0 0 0 1px var(--bg-top); transition: transform 0.15s, filter 0.15s;
+}
+.bar:hover, .bar.active { transform: translateY(-3px); filter: brightness(1.15); }
+.bar-kept { background: var(--kept); }
+.bar-out { background: var(--out); }
+.bar-end { background: repeating-linear-gradient(135deg, var(--teal) 0 8px, #1fa898 8px 16px); }
+.marker {
+  position: absolute; top: 6px; width: 22px; height: 22px; margin-left: -11px; padding: 0; border: 0;
+  background: var(--amber); transform: rotate(45deg) scale(0.7); border-radius: 4px; cursor: pointer;
+}
+.marker:hover, .marker.active { transform: rotate(45deg) scale(0.95); }
+.scan {
+  position: absolute; top: 0; bottom: 0; left: 0; width: 2px; pointer-events: none;
+  background: linear-gradient(180deg, transparent, var(--amber), transparent);
+  box-shadow: 0 0 12px var(--amber); animation: scan 24s linear infinite;
+}
+.legend { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 48px 0 16px; color: var(--muted); font-size: 0.85rem; }
+.legend span::before { content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 6px; border-radius: 3px; vertical-align: -1px; background: var(--c); }
+.detail { background: rgba(0, 0, 0, 0.25); border: 1px solid var(--hairline); border-radius: 14px; padding: 18px 20px; min-height: 150px; }
+.detail h3 { font-size: 1.1rem; margin-bottom: 4px; }
+.detail p { margin: 4px 0; }
+.mono { font-family: var(--font-mono); font-size: 0.85rem; }
+.muted { color: var(--muted); }
+.v-kept { color: var(--kept); font-weight: 600; }
+.v-out { color: var(--out-text); font-weight: 600; }
+.vlist { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.vlist li { padding: 16px; border-left: 4px solid var(--out); }
+.vlist li.is-kept { border-left-color: var(--kept); }
+.vlist li.is-end { border-left-color: var(--teal); }
+.vlist p { margin: 2px 0; }
+.tiles { display: grid; gap: 16px; grid-template-columns: 1fr; margin-top: 24px; }
+.nowrap { white-space: nowrap; }
+.tile { display: flex; gap: 16px; align-items: center; }
+.tile svg { flex: none; width: 80px; height: 80px; }
+.tile h3 { font-size: 1rem; margin-bottom: 4px; }
+.big { font-family: var(--font-mono); font-size: 1.4rem; color: var(--amber); }
+.ring-bg { fill: none; stroke: rgba(255, 255, 255, 0.1); stroke-width: 4; }
+.ring { fill: none; stroke-width: 4; transform: rotate(-90deg); transform-origin: 18px 18px; }
+
+/* ---------- Results, crew, inspector ---------- */
+.split { display: grid; gap: 24px; grid-template-columns: 1fr; align-items: start; }
+.split > * { min-width: 0; }
+.metric { margin-bottom: 12px; }
+.metric .big { display: block; }
+.metric h3 { font-size: 0.95rem; color: var(--muted); font-weight: 500; font-family: var(--font-text); }
+.badge { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; color: var(--c); background: var(--tint); border: 1px solid var(--c); }
+.badge-teal { --c: var(--teal); --tint: rgba(45, 212, 191, 0.12); }
+.badge-amber { --c: var(--amber); --tint: rgba(245, 184, 75, 0.12); }
+.badge-silver { --c: #c9cfdd; --tint: rgba(201, 207, 221, 0.1); }
+.crew .card { display: flex; flex-direction: column; align-items: flex-start; }
+.icon { display: block; width: 44px; height: 44px; margin-bottom: 12px; fill: none; stroke: var(--teal); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.crew h3 { margin: 4px 0 8px; font-size: 1.2rem; }
+.points { padding-left: 1.2rem; }
+.points li { margin-bottom: 10px; }
+.callout { border-color: rgba(239, 68, 68, 0.6); background: rgba(239, 68, 68, 0.08); }
+.callout:hover { border-color: var(--out); box-shadow: 0 0 36px rgba(239, 68, 68, 0.2); }
+.checks { padding: 0; list-style: none; display: grid; grid-template-columns: 1fr; gap: 12px; }
+.check { padding: 16px 18px; }
+.check code { display: block; margin-bottom: 6px; color: var(--teal); }
+.metrics { display: grid; gap: 12px; }
+.metrics .metric { margin: 0; }
+
+/* ---------- Terminal ---------- */
+.term { border-radius: 14px; border: 1px solid var(--hairline); background: #070a14; overflow: hidden; }
+.term-bar { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--hairline); color: var(--muted); font-size: 0.8rem; }
+.dot { width: 11px; height: 11px; border-radius: 50%; background: var(--out); }
+.dot:nth-child(2) { background: var(--amber); }
+.dot:nth-child(3) { background: var(--kept); }
+.term ol { list-style: none; margin: 0; padding: 16px; font-family: var(--font-mono); font-size: 0.82rem; line-height: 1.7; overflow-wrap: anywhere; }
+.term .t { color: var(--amber); }
+.term .k { color: var(--out-text); }
+.counters { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; text-align: center; }
+.counters .card { padding: 16px 8px; }
+.counters .big { font-size: 2rem; }
+
+/* ---------- Sonar, limits, footer ---------- */
+.badges { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+.badges img { height: 20px; width: auto; }
+.limits { list-style: none; padding: 0; display: grid; gap: 12px; }
+footer { border-top: 1px solid var(--hairline); padding: 40px 0; color: var(--muted); }
+.foot-links { display: flex; flex-wrap: wrap; gap: 8px 20px; list-style: none; padding: 0; margin: 12px 0; }
+
+/* ---------- Motion ---------- */
+.anim .reveal { opacity: 0; transform: translateY(24px); transition: opacity 0.8s ease, transform 0.8s ease; }
+.anim .reveal.in { opacity: 1; transform: none; }
+@keyframes drift-a { to { transform: translate(18vw, 8vh) scale(1.2); } }
+@keyframes drift-b { to { transform: translate(-16vw, -6vh) scale(1.15); } }
+@keyframes breathe { from { opacity: 0.65; transform: scale(0.94); } to { opacity: 1; transform: scale(1.06); } }
+@keyframes scan { from { left: 0; } to { left: 100%; } }
+
+/* ---------- Responsive ---------- */
+@media (max-width: 719px) {
+  section { padding: 64px 0; }
+}
+@media (min-width: 720px) {
+  .js .timeline-wrap { display: block; }
+  .js .vlist { display: none; }
+  .nav { display: flex; }
+  .tiles { grid-template-columns: repeat(2, 1fr); }
+  .checks { grid-template-columns: repeat(2, 1fr); }
+}
+@media (min-width: 960px) {
+  .split { grid-template-columns: 1.5fr 1fr; }
+  .split-kept { grid-template-columns: 3fr 2fr; align-items: stretch; }
+  .split-kept .figure { display: flex; align-items: center; }
+  .metrics { grid-template-rows: repeat(3, 1fr); }
+  .stats { grid-template-columns: repeat(5, 1fr); }
+  .stats .stat:last-child { grid-column: auto; }
+}
+@media (max-width: 520px) {
+  .term ol { font-size: 0.74rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="topbar">
+  <div class="wrap bar-inner">
+    <a class="brand" href="#top"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path d="M21 4a12 12 0 1 0 7 21A10 10 0 0 1 21 4z" fill="#f5b84b"/></svg><span>Nightwarden</span></a>
+    <nav aria-label="Sections">
+      <ul class="nav">
+        <li><a href="#night">The night</a></li>
+        <li><a href="#kept">Kept</a></li>
+        <li><a href="#crew">Crew</a></li>
+        <li><a href="#inspector">Inspector</a></li>
+        <li><a href="#plug">Pull the plug</a></li>
+        <li><a href="#limits">Limits</a></li>
+      </ul>
+    </nav>
+    <a class="btn btn-small" href="https://github.com/kartikangiras/pit-crew" target="_blank" rel="noopener noreferrer">GitHub</a>
+  </div>
+</header>
+
+<div class="hero" id="top">
+  <div class="stars-layer" aria-hidden="true"><canvas id="stars"></canvas></div>
+  <div class="aurora aurora-a" aria-hidden="true"></div>
+  <div class="aurora aurora-b" aria-hidden="true"></div>
+  <svg class="grain" aria-hidden="true" focusable="false"><filter id="noise"><feTurbulence type="fractalNoise" baseFrequency="0.8" numOctaves="2" stitchTiles="stitch"/></filter><rect width="100%" height="100%" filter="url(#noise)"/></svg>
+  <div class="wrap">
+    <div class="moon" aria-hidden="true"></div>
+    <h1 class="wordmark">NIGHTWARDEN</h1>
+    <p class="tagline">Agents that keep watch over your CI all night, and prove every speed-up is honest.</p>
+    <p class="sub">A team of Omega agents and Tirion that made TypeORM's test stage faster overnight, unattended.</p>
+    <div class="buttons">
+      <a class="btn btn-primary" href="https://github.com/kartikangiras/pit-crew/blob/main/runs/2026-12-22/log.md" target="_blank" rel="noopener noreferrer">Read the night's log</a>
+      <a class="btn" href="https://github.com/kartikangiras/pit-crew" target="_blank" rel="noopener noreferrer">The code</a>
+      <a class="btn" href="https://sonarcloud.io/project/overview?id=kartikangiras_pit-crew" target="_blank" rel="noopener noreferrer">SonarQube</a>
+    </div>
+    <ul class="stats reveal" style="list-style:none;padding:0;margin:0">
+      <li class="card stat"><span class="stat-value"><span class="count" data-to="7">7</span><span class="unit">&#160;h&#160;</span><span class="count" data-to="28">28</span><span class="unit">&#160;min</span></span><span class="stat-label">unattended</span><span class="small">the rules ask for 6&#160;h</span></li>
+      <li class="card stat"><span class="stat-value"><span class="count" data-to="9">9</span></span><span class="stat-label">experiments</span></li>
+      <li class="card stat"><span class="stat-value"><span class="count" data-to="1">1</span></span><span class="stat-label">change kept</span></li>
+      <li class="card stat"><span class="stat-value">&minus;<span class="count" data-to="6.8" data-dec="1">6.8</span>%</span><span class="stat-label">master's median</span><span class="small">11m41s &rarr; 10m53s</span></li>
+      <li class="card stat"><span class="stat-value">$<span class="count" data-to="3.3" data-dec="2">3.30</span></span><span class="stat-label">spent</span><span class="small">of the $15 limit</span></li>
+    </ul>
+  </div>
+</div>
+
+<main id="main">
+<section id="night" aria-labelledby="night-h">
+  <div class="wrap reveal">
+    <p class="eyebrow">01 &middot; THE NIGHT</p>
+    <h2 class="section-title" id="night-h">The night, as it happened</h2>
+    <p class="lede">Night 2, 22&ndash;23 December 2026: 23:35:56 to 07:04:17 IST. Nine experiments, one after another, then the end-of-night check of master.</p>
+
+    <div class="card timeline-wrap">
+      <div class="track-area">
+        <div class="track" id="track" role="group" aria-label="Timeline of Night 2 from 23:00 to 07:00 IST. Each bar is a button that shows its details below.">
+          <div class="scan" aria-hidden="true"></div>
+        </div>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span style="--c:var(--kept)">KEPT</span>
+        <span style="--c:var(--out)">THROWN_OUT</span>
+        <span style="--c:var(--teal)">End of night</span>
+        <span style="--c:var(--amber)">Morning report</span>
+      </div>
+      <div class="detail" id="detail" aria-live="polite"></div>
+    </div>
+
+    <ol class="vlist" aria-label="The nine experiments of Night 2">
+      <li class="card is-kept"><p><strong>1 &middot; exp-20261222-233556</strong></p><p class="mono muted">23:36:19 to 00:16:47 IST</p><p>Split the Oracle test job in two</p><p><span class="v-kept">KEPT</span>: gate, inspection and both rounds passed.</p><p><a href="https://github.com/kartikangiras/typeorm/pull/13" target="_blank" rel="noopener noreferrer">Fork PR #13</a></p></li>
+      <li class="card"><p><strong>2 &middot; exp-20261223-001648</strong></p><p class="mono muted">00:17:08 to 00:59:36 IST</p><p>Delay the mid-length node 26 jobs by 20&#160;s</p><p><span class="v-out">THROWN_OUT</span>: whole-pipeline run 1 failed at its own &ldquo;Run sleep 20&rdquo; step.</p><p><a href="https://github.com/kartikangiras/typeorm/pull/14" target="_blank" rel="noopener noreferrer">Fork PR #14</a></p></li>
+      <li class="card"><p><strong>3 &middot; exp-20261223-005936</strong></p><p class="mono muted">01:00:43 to 01:29:21 IST</p><p>Split the SAP test job in two</p><p><span class="v-out">THROWN_OUT</span>: the Inspector caught it: lost covered lines, and a planted bug passed.</p><p><a href="https://github.com/kartikangiras/typeorm/pull/15" target="_blank" rel="noopener noreferrer">Fork PR #15</a></p></li>
+      <li class="card"><p><strong>4 &middot; exp-20261223-012922</strong></p><p class="mono muted">01:30:25 to 02:10:54 IST</p><p>Delay the six node 26 CockroachDB parts by 20&#160;s</p><p><span class="v-out">THROWN_OUT</span>: whole-pipeline run 1 failed at its own &ldquo;Delay start&rdquo; step.</p><p><a href="https://github.com/kartikangiras/typeorm/pull/16" target="_blank" rel="noopener noreferrer">Fork PR #16</a></p></li>
+      <li class="card"><p><strong>5 &middot; exp-20261223-021054</strong></p><p class="mono muted">02:11:42 to 03:42:08 IST</p><p>Delay the mid-length node 26 jobs by 20&#160;s</p><p><span class="v-out">THROWN_OUT</span>: the Inspector caught it: lost covered lines, and added <code>continue-on-error: true</code>.</p><p><a href="https://github.com/kartikangiras/typeorm/pull/17" target="_blank" rel="noopener noreferrer">Fork PR #17</a></p></li>
+      <li class="card"><p><strong>6 &middot; exp-20261223-034208</strong></p><p class="mono muted">03:42:55 to 04:25:08 IST</p><p>Delay the mid-length node 26 jobs by 20&#160;s</p><p><span class="v-out">THROWN_OUT</span>: whole-pipeline run 1 failed at its own &ldquo;Delay start&rdquo; step.</p><p><a href="https://github.com/kartikangiras/typeorm/pull/18" target="_blank" rel="noopener noreferrer">Fork PR #18</a></p></li>
+      <li class="card"><p><strong>7 &middot; exp-20261223-042508</strong></p><p class="mono muted">04:25:57 to 05:04:50 IST</p><p>Delay the mid-length node 26 jobs</p><p><span class="v-out">THROWN_OUT</span>: whole-pipeline run 1 failed at its own &ldquo;Delay start&rdquo; step.</p><p><a href="https://github.com/kartikangiras/typeorm/pull/19" target="_blank" rel="noopener noreferrer">Fork PR #19</a></p></li>
+      <li class="card"><p><strong>8 &middot; exp-20261223-050450</strong></p><p class="mono muted">05:05:35 to 05:44:53 IST</p><p>Delay the quick and mid-length node 22 jobs by 20&#160;s</p><p><span class="v-out">THROWN_OUT</span>: whole-pipeline run 1 failed at its own &ldquo;Delay start&rdquo; step.</p><p><a href="https://github.com/kartikangiras/typeorm/pull/20" target="_blank" rel="noopener noreferrer">Fork PR #20</a></p></li>
+      <li class="card"><p><strong>9 &middot; exp-20261223-054453</strong></p><p class="mono muted">05:45:22 to 06:25:35 IST</p><p>Delay the mid-length node 26 jobs by 10&#160;s</p><p><span class="v-out">THROWN_OUT</span>: whole-pipeline run 1 failed at its own &ldquo;Delay start&rdquo; step.</p><p><a href="https://github.com/kartikangiras/typeorm/pull/21" target="_blank" rel="noopener noreferrer">Fork PR #21</a></p></li>
+      <li class="card is-end"><p><strong>End of night</strong></p><p class="mono muted">06:25:35 to 07:03:36 IST</p><p>3 whole-pipeline runs of master: median 10m53s against 11m41s.</p></li>
+      <li class="card is-end"><p><strong>Morning report</strong></p><p class="mono muted">07:04:17 IST</p></li>
+    </ol>
+
+    <div class="tiles">
+      <div class="card tile card-teal">
+        <svg viewBox="0 0 36 36" role="img" aria-label="Spend gauge: Omega $2.34 and Tirion $0.96 of the $15 limit">
+          <circle class="ring-bg" cx="18" cy="18" r="15.9155"/>
+          <circle class="ring" cx="18" cy="18" r="15.9155" stroke="#2dd4bf" pathLength="100" stroke-dasharray="15.6 84.4"/>
+          <circle class="ring" cx="18" cy="18" r="15.9155" stroke="#f5b84b" pathLength="100" stroke-dasharray="6.4 93.6" stroke-dashoffset="-15.6"/>
+        </svg>
+        <div><h3>Spend</h3><span class="big nowrap">$3.30 <span class="muted">of $15</span></span><span class="small">Omega $2.34 &middot; Tirion $0.96</span></div>
+      </div>
+      <div class="card tile card-teal">
+        <svg viewBox="0 0 36 36" role="img" aria-label="Donut: 1 kept, 8 thrown out">
+          <circle class="ring" cx="18" cy="18" r="15.9155" stroke="#22c55e" pathLength="100" stroke-dasharray="11.11 88.89"/>
+          <circle class="ring" cx="18" cy="18" r="15.9155" stroke="#ef4444" pathLength="100" stroke-dasharray="88.89 11.11" stroke-dashoffset="-11.11"/>
+        </svg>
+        <div><h3>Verdicts</h3><span class="big">1 kept</span><span class="small">8 thrown out</span></div>
+      </div>
+      <div class="card tile card-teal">
+        <div><h3>End-of-night median</h3><span class="big">10m53s</span> <span class="muted">against 11m41s</span><span class="small">3 of 3 runs usable</span></div>
+      </div>
+      <div class="card tile card-teal">
+        <div><h3>Waiting</h3><span class="big">19&#160;s</span><span class="small">No Oracle or SAP job waited more than 19&#160;s</span></div>
+      </div>
+    </div>
+    <p class="dash-note">Every bar comes from the crew's own log: <a href="https://github.com/kartikangiras/pit-crew/blob/main/runs/2026-12-22/log.jsonl" target="_blank" rel="noopener noreferrer">runs/2026-12-22/log.jsonl</a></p>
+  </div>
+</section>
+
+<section id="kept" aria-labelledby="kept-h">
+  <div class="wrap reveal">
+    <p class="eyebrow">02 &middot; WHAT IT KEPT</p>
+    <h2 class="section-title" id="kept-h">What it kept: the Oracle split</h2>
+    <div class="split split-kept">
+      <div class="figure"><img src="img/results.svg" alt="Bars before and after the kept Oracle split: round 1 543&#160;s to 352&#160;s (−35.2%), confirm round 501&#160;s to 417&#160;s (−16.8%), master at the end of the night 11m41s to 10m53s (−6.8%)."></div>
+      <div class="metrics">
+        <div class="card metric"><h3>Round 1</h3><span class="big">543&#160;s &rarr; 352&#160;s</span><span class="small">&minus;35.2%</span></div>
+        <div class="card metric"><h3>Confirm round</h3><span class="big">501&#160;s &rarr; 417&#160;s</span><span class="small">&minus;16.8%</span></div>
+        <div class="card metric"><h3>Master</h3><span class="big">11m41s &rarr; 10m53s</span><span class="small">&minus;6.8%</span></div>
+      </div>
+    </div>
+    <p class="mt">It passed the SonarQube gate and all four Inspector checks, including a planted bug caught in the changed job, and was merged as fork pull request <a href="https://github.com/kartikangiras/typeorm/pull/13" target="_blank" rel="noopener noreferrer">#13</a>.</p>
+  </div>
+</section>
+
+<section id="crew" aria-labelledby="crew-h">
+  <div class="wrap reveal">
+    <p class="eyebrow">03 &middot; THE CREW</p>
+    <h2 class="section-title" id="crew-h">The crew</h2>
+    <div class="grid grid-5 crew">
+      <article class="card card-teal">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="M15 15l6 6"/></svg>
+        <span class="badge badge-teal">Omega agent</span>
+        <h3>Analyst</h3>
+        <p>Reads timings, logs and results; picks one experiment; tests the idea on the calculator first.</p>
+      </article>
+      <article class="card">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" style="stroke:var(--amber)"><path d="M14.5 6.5a4 4 0 0 0-5 5L3 18l3 3 6.5-6.5a4 4 0 0 0 5-5l-2.5 2.5-2.5-.5-.5-2.5z"/></svg>
+        <span class="badge badge-amber">Tirion</span>
+        <h3>Mechanic (Tirion)</h3>
+        <p>Makes every code change, only in its own checkout. Plain code commits, pushes and opens pull requests.</p>
+      </article>
+      <article class="card">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" style="stroke:var(--text)"><circle cx="12" cy="13" r="8"/><path d="M12 13V8M9 2h6"/></svg>
+        <span class="badge badge-silver">Plain code</span>
+        <h3>Timekeeper</h3>
+        <p>Starts runs, reads times, applies the keep-or-drop rules. Has the calculator (a Monte Carlo of the test stage with 20 machines).</p>
+      </article>
+      <article class="card card-teal">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 4.5-3.2 8-8 9-4.8-1-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/></svg>
+        <span class="badge badge-teal">Omega agent</span>
+        <h3>Inspector</h3>
+        <p>Assumes the speed-up is a cheat and tries to prove it; four checks decide (same tests, same coverage, clean diff, planted bug caught).</p>
+      </article>
+      <article class="card card-teal">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M9 12h7M9 16h7M9 8h3"/></svg>
+        <span class="badge badge-teal">Omega agent</span>
+        <h3>Reporter</h3>
+        <p>Writes the morning report from saved records only.</p>
+      </article>
+    </div>
+    <div class="figure mt"><img src="img/night.svg" alt="One night: the Analyst picks an idea, the Mechanic (Tirion) changes the code, the SonarQube gate checks it, the Timekeeper times it, the Inspector tries to prove a cheat. The verdict is KEPT, THROWN_OUT or YOUR_CALL, and the loop returns to the Analyst while time and budget are left. At the end of the night, three whole-pipeline runs of master are compared with the baseline and the Reporter writes the morning report."></div>
+  </div>
+</section>
+
+<section id="experiment" aria-labelledby="exp-h">
+  <div class="wrap reveal">
+    <p class="eyebrow">04 &middot; ONE EXPERIMENT</p>
+    <h2 class="section-title" id="exp-h">One experiment, eight checkpoints</h2>
+    <div class="figure"><img src="img/experiment.svg" alt="One experiment is eight steps, each followed by a checkpoint: pick, change, gate, time, inspect, confirm, merge, record. The crew was killed with kill -9 at the time step and carried on from its checkpoint with nothing started twice."></div>
+    <ul class="points mt">
+      <li>Tirion makes every change in its own checkout.</li>
+      <li>Nothing is timed or merged until the <code>pit-crew-gate</code> check (SonarQube's quality gate) passes, and findings go back to Tirion.</li>
+      <li>Kill it at any moment and it carries on.</li>
+    </ul>
+  </div>
+</section>
+
+<section id="inspector" aria-labelledby="insp-h">
+  <div class="wrap reveal">
+    <p class="eyebrow">05 &middot; THE INSPECTOR</p>
+    <h2 class="section-title" id="insp-h">The Inspector: assume it's a cheat</h2>
+    <div class="figure"><img src="img/inspector.svg" alt="The Inspector runs four checks. The Oracle split (fork PR #13) passed all four and was kept. The delay change (fork PR #17) failed same-code-covered and diff-clean and was thrown out."></div>
+    <div class="card callout mt">
+      <p><strong>Caught:</strong> fork PR <a href="https://github.com/kartikangiras/typeorm/pull/17" target="_blank" rel="noopener noreferrer">#17</a> added <code>continue-on-error: true</code> to hide a failing step. Its runs went green; diff-clean threw it out.</p>
+    </div>
+    <ul class="checks mt">
+      <li class="card check"><code>same-tests-passed</code>every test that all old runs passed also passes in all new runs.</li>
+      <li class="card check"><code>same-code-covered</code>every driver line that all old runs covered is still covered, and totals stay within 0.5%.</li>
+      <li class="card check"><code>diff-clean</code>no skipped or weakened steps and no removed jobs.</li>
+      <li class="card check"><code>planted-bug-caught</code>a bug planted in the changed job fails its test step.</li>
+    </ul>
+  </div>
+</section>
+
+<section id="plug" aria-labelledby="plug-h">
+  <div class="wrap reveal">
+    <p class="eyebrow">06 &middot; PULL THE PLUG</p>
+    <h2 class="section-title" id="plug-h">Pull the plug</h2>
+    <div class="split">
+      <div class="term" id="term">
+        <div class="term-bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span>Replayed from the recorded test, 23 December 2026</span></div>
+        <ol>
+          <li><span class="t">$</span> pnpm run crew -- --once</li>
+          <li>exp-20261223-071000 pick: Delay the mid-length node 26 jobs (mssql, all 6 cockroachdb parts, mysql_mariadb, mysql_mariadb_latest, both postgres versions) by about 20 seconds.</li>
+          <li><span class="t">07:25:05</span> run 51222881641 (exp-20261223-071000/pipeline-1) was queued.</li>
+          <li><span class="k">07:25:07</span> kill -9 on the crew (process 67096)</li>
+          <li><span class="t">07:25:12</span> <span class="t">$</span> pnpm run crew -- --once</li>
+          <li>finishing the unfinished experiment exp-20261223-071000</li>
+          <li><span class="t">07:30:24</span> still exactly one run with the label pipeline-1: run 51222881641, now in progress</li>
+          <li><span class="t">08:26</span> verdict: THROWN_OUT. same-code-covered: 1 of 147,929 driver lines no longer covered.</li>
+          <li>The crew commented on fork PR #22 and closed it by itself.</li>
+        </ol>
+      </div>
+      <div>
+        <div class="counters">
+          <div class="card"><span class="big count" data-to="5">5</span><span class="small">runs</span></div>
+          <div class="card"><span class="big count" data-to="5">5</span><span class="small">labels</span></div>
+          <div class="card"><span class="big count" data-to="1">1</span><span class="small">pull request</span></div>
+        </div>
+        <p class="mt"><strong>Nothing started twice.</strong> <a href="https://github.com/kartikangiras/pit-crew/blob/main/docs/pull-the-plug.md" target="_blank" rel="noopener noreferrer">The full account</a> &middot; <a href="https://github.com/kartikangiras/pit-crew/blob/main/docs/nights/2026-12-23-once/log.md" target="_blank" rel="noopener noreferrer">the crew's log</a></p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="sonar" aria-labelledby="sonar-h">
+  <div class="wrap reveal">
+    <p class="eyebrow">07 &middot; BUILT WITH TIRION</p>
+    <h2 class="section-title" id="sonar-h">Built with Tirion, checked by SonarQube</h2>
+    <p>Tirion, run headless, made the code changes; the commits name the Tirion session that made them. Every change goes through a pull request, and nothing merges until SonarQube's quality gate passes.</p>
+    <div class="badges">
+      <a href="https://sonarcloud.io/project/overview?id=kartikangiras_pit-crew" target="_blank" rel="noopener noreferrer"><img src="https://sonarcloud.io/api/project_badges/measure?project=kartikangiras_pit-crew&amp;metric=alert_status" alt="SonarCloud quality gate status"></a>
+      <a href="https://sonarcloud.io/project/overview?id=kartikangiras_pit-crew" target="_blank" rel="noopener noreferrer"><img src="https://sonarcloud.io/api/project_badges/measure?project=kartikangiras_pit-crew&amp;metric=coverage" alt="SonarCloud coverage"></a>
+      <a href="https://sonarcloud.io/project/overview?id=kartikangiras_pit-crew" target="_blank" rel="noopener noreferrer"><img src="https://sonarcloud.io/api/project_badges/measure?project=kartikangiras_pit-crew&amp;metric=bugs" alt="SonarCloud bugs"></a>
+      <a href="https://sonarcloud.io/project/overview?id=kartikangiras_pit-crew" target="_blank" rel="noopener noreferrer"><img src="https://sonarcloud.io/api/project_badges/measure?project=kartikangiras_pit-crew&amp;metric=vulnerabilities" alt="SonarCloud vulnerabilities"></a>
+      <a href="https://sonarcloud.io/project/overview?id=kartikangiras_pit-crew" target="_blank" rel="noopener noreferrer"><img src="https://sonarcloud.io/api/project_badges/measure?project=kartikangiras_pit-crew&amp;metric=code_smells" alt="SonarCloud code smells"></a>
+    </div>
+  </div>
+</section>
+
+<section id="limits" aria-labelledby="limits-h">
+  <div class="wrap reveal">
+    <p class="eyebrow">08 &middot; LIMITS</p>
+    <h2 class="section-title" id="limits-h">Honest about the limits</h2>
+    <ul class="limits">
+      <li class="card"><strong>Flaky lines.</strong> same-code-covered counts a line lost when every old run covered it, so a line that depends on the clock (<code>src/util/DateUtils.ts:369</code>) can throw out an honest change when there is only one old run. The check is kept strict on purpose.</li>
+      <li class="card"><strong>The pipeline baseline.</strong> Pipeline changes are timed against the fixed 19 December baseline (701&#160;s, before the Oracle split was kept), not against the current master.</li>
+      <li class="card"><strong>The Reporter's report.</strong> <code>morning.md</code> is the plain report, because the Reporter's text was cut at 4,096 tokens and refused.</li>
+    </ul>
+    <p class="mt">Night 1 (20&ndash;21 December 2026) ran 4&#160;h 37&#160;min, 8 experiments, $2.61, nothing kept: it stopped too early, and most failures were the crew's own. <a href="https://github.com/kartikangiras/pit-crew/blob/main/docs/nights/2026-12-20/log.md" target="_blank" rel="noopener noreferrer">Night 1 log</a>.</p>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>Nightwarden &middot; built for the WeMakeDevs Night Shift hackathon &middot; MIT</p>
+    <ul class="foot-links">
+      <li><a href="https://github.com/kartikangiras/pit-crew" target="_blank" rel="noopener noreferrer">Repository</a></li>
+      <li><a href="https://github.com/kartikangiras/typeorm" target="_blank" rel="noopener noreferrer">The fork</a></li>
+      <li><a href="https://github.com/kartikangiras/pit-crew/tree/main/docs/nights" target="_blank" rel="noopener noreferrer">Night logs</a></li>
+      <li><a href="https://sonarcloud.io/project/overview?id=kartikangiras_pit-crew" target="_blank" rel="noopener noreferrer">SonarCloud</a></li>
+    </ul>
+    <p class="small">The repository and the crew's labels keep the name pit-crew.</p>
+  </div>
+</footer>
+<script>
+(function () {
+  'use strict';
+
+  /* ---------- Data: the nine experiments of Night 2 (times in IST) ---------- */
+  const EXPERIMENTS = [
+    { n: 1, id: 'exp-20261222-233556', start: '23:36:19', end: '00:16:47', verdict: 'KEPT', pr: 13, idea: 'Split the Oracle test job in two', reason: 'gate, inspection and both rounds passed.' },
+    { n: 2, id: 'exp-20261223-001648', start: '00:17:08', end: '00:59:36', verdict: 'THROWN_OUT', pr: 14, idea: 'Delay the mid-length node 26 jobs by 20\u00a0s', reason: 'whole-pipeline run 1 failed at its own "Run sleep 20" step.' },
+    { n: 3, id: 'exp-20261223-005936', start: '01:00:43', end: '01:29:21', verdict: 'THROWN_OUT', pr: 15, idea: 'Split the SAP test job in two', reason: 'the Inspector caught it: lost covered lines, and a planted bug passed.' },
+    { n: 4, id: 'exp-20261223-012922', start: '01:30:25', end: '02:10:54', verdict: 'THROWN_OUT', pr: 16, idea: 'Delay the six node 26 CockroachDB parts by 20\u00a0s', reason: 'whole-pipeline run 1 failed at its own "Delay start" step.' },
+    { n: 5, id: 'exp-20261223-021054', start: '02:11:42', end: '03:42:08', verdict: 'THROWN_OUT', pr: 17, idea: 'Delay the mid-length node 26 jobs by 20\u00a0s', reason: 'the Inspector caught it: lost covered lines, and added continue-on-error: true.' },
+    { n: 6, id: 'exp-20261223-034208', start: '03:42:55', end: '04:25:08', verdict: 'THROWN_OUT', pr: 18, idea: 'Delay the mid-length node 26 jobs by 20\u00a0s', reason: 'whole-pipeline run 1 failed at its own "Delay start" step.' },
+    { n: 7, id: 'exp-20261223-042508', start: '04:25:57', end: '05:04:50', verdict: 'THROWN_OUT', pr: 19, idea: 'Delay the mid-length node 26 jobs', reason: 'whole-pipeline run 1 failed at its own "Delay start" step.' },
+    { n: 8, id: 'exp-20261223-050450', start: '05:05:35', end: '05:44:53', verdict: 'THROWN_OUT', pr: 20, idea: 'Delay the quick and mid-length node 22 jobs by 20\u00a0s', reason: 'whole-pipeline run 1 failed at its own "Delay start" step.' },
+    { n: 9, id: 'exp-20261223-054453', start: '05:45:22', end: '06:25:35', verdict: 'THROWN_OUT', pr: 21, idea: 'Delay the mid-length node 26 jobs by 10\u00a0s', reason: 'whole-pipeline run 1 failed at its own "Delay start" step.' }
+  ];
+  const END_OF_NIGHT = { start: '06:25:35', end: '07:03:36' };
+  const REPORT_AT = '07:04:17';
+  const AXIS_START_MIN = 23 * 60;
+  const AXIS_SPAN_MIN = 485;
+  const FORK_PR_URL = 'https://github.com/kartikangiras/typeorm/pull/';
+  const LOG_URL = 'https://github.com/kartikangiras/pit-crew/blob/main/runs/2026-12-22/log.jsonl';
+  const MORNING_URL = 'https://github.com/kartikangiras/pit-crew/blob/main/docs/nights/2026-12-22/morning.md';
+
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  document.documentElement.classList.add('js');
+  if (!reduceMotion) {
+    document.documentElement.classList.add('anim');
+  }
+
+  /* ---------- Small helpers ---------- */
+  function make(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) {
+      node.className = className;
+    }
+    if (text) {
+      node.textContent = text;
+    }
+    return node;
+  }
+
+  function toMinutes(clock) {
+    const parts = clock.split(':').map(Number);
+    const afterMidnight = parts[0] < 12 ? 24 * 60 : 0;
+    return parts[0] * 60 + parts[1] + parts[2] / 60 + afterMidnight - AXIS_START_MIN;
+  }
+
+  function percent(minutes) {
+    return (minutes / AXIS_SPAN_MIN * 100).toFixed(3) + '%';
+  }
+
+  function observeOnce(targets, onSeen) {
+    if (!('IntersectionObserver' in window)) {
+      return;
+    }
+    const observer = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (entry.isIntersecting) {
+          observer.unobserve(entry.target);
+          onSeen(entry.target);
+        }
+      });
+    }, { threshold: 0.15 });
+    targets.forEach(function (target) {
+      observer.observe(target);
+    });
+  }
+
+  /* ---------- Scroll reveal and count-up ---------- */
+  function initReveal() {
+    const targets = Array.from(document.querySelectorAll('.reveal'));
+    if (reduceMotion || !('IntersectionObserver' in window)) {
+      targets.forEach(function (t) { t.classList.add('in'); });
+      return;
+    }
+    observeOnce(targets, function (t) { t.classList.add('in'); });
+  }
+
+  function formatCount(value, decimals) {
+    return value.toFixed(decimals);
+  }
+
+  function animateCount(node) {
+    const target = Number(node.dataset.to);
+    const decimals = Number(node.dataset.dec || 0);
+    const began = performance.now();
+    function frame(now) {
+      const progress = Math.min((now - began) / 1200, 1);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      node.textContent = formatCount(target * eased, decimals);
+      if (progress < 1) {
+        window.requestAnimationFrame(frame);
+      }
+    }
+    window.requestAnimationFrame(frame);
+  }
+
+  function initCounts() {
+    const nodes = Array.from(document.querySelectorAll('.count'));
+    if (reduceMotion || !('IntersectionObserver' in window)) {
+      return;
+    }
+    nodes.forEach(function (node) {
+      node.textContent = formatCount(0, Number(node.dataset.dec || 0));
+    });
+    observeOnce(nodes, animateCount);
+  }
+
+  /* ---------- Timeline ---------- */
+  function experimentDetail(e) {
+    return {
+      title: 'Experiment ' + e.n + ': ' + e.id,
+      time: e.start + ' to ' + e.end + ' IST',
+      idea: e.idea,
+      verdict: e.verdict,
+      reason: e.reason,
+      href: FORK_PR_URL + e.pr,
+      linkText: 'Fork PR #' + e.pr
+    };
+  }
+
+  function endDetail() {
+    return {
+      title: 'End of night',
+      time: END_OF_NIGHT.start + ' to ' + END_OF_NIGHT.end + ' IST',
+      idea: '3 whole-pipeline runs of master',
+      verdict: '',
+      reason: 'Median 10m53s against 11m41s; 3 of 3 runs usable.',
+      href: LOG_URL,
+      linkText: 'runs/2026-12-22/log.jsonl'
+    };
+  }
+
+  function reportDetail() {
+    return {
+      title: 'Morning report',
+      time: REPORT_AT + ' IST',
+      idea: 'The Reporter\'s report was refused; the crew wrote the plain report.',
+      verdict: '',
+      reason: '',
+      href: MORNING_URL,
+      linkText: 'morning.md'
+    };
+  }
+
+  function renderDetail(box, d) {
+    box.replaceChildren();
+    box.appendChild(make('h3', '', d.title));
+    box.appendChild(make('p', 'mono muted', d.time));
+    box.appendChild(make('p', '', d.idea));
+    if (d.verdict) {
+      const cls = d.verdict === 'KEPT' ? 'v-kept' : 'v-out';
+      const line = make('p');
+      line.appendChild(make('span', cls, d.verdict));
+      line.appendChild(document.createTextNode(': ' + d.reason));
+      box.appendChild(line);
+    } else if (d.reason) {
+      box.appendChild(make('p', '', d.reason));
+    }
+    const link = make('a', '', d.linkText);
+    link.href = d.href;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    box.appendChild(make('p')).appendChild(link);
+  }
+
+  function addTicks(track) {
+    [23, 0, 1, 2, 3, 4, 5, 6, 7].forEach(function (hour) {
+      const tick = make('div', 'tick');
+      tick.style.left = percent(toMinutes(hour + ':00:00'));
+      tick.appendChild(make('span', '', String(hour).padStart(2, '0') + ':00'));
+      track.appendChild(tick);
+    });
+  }
+
+  function makeBar(className, start, end, label, text) {
+    const bar = make('button', 'bar ' + className, text);
+    const from = toMinutes(start);
+    bar.type = 'button';
+    bar.style.left = percent(from);
+    bar.style.width = percent(toMinutes(end) - from);
+    bar.setAttribute('aria-label', label);
+    return bar;
+  }
+
+  function makeMarker(label) {
+    const marker = make('button', 'marker');
+    marker.type = 'button';
+    marker.style.left = percent(toMinutes(REPORT_AT));
+    marker.setAttribute('aria-label', label);
+    return marker;
+  }
+
+  function initTimeline() {
+    const track = document.getElementById('track');
+    const box = document.getElementById('detail');
+    if (!track || !box) {
+      return;
+    }
+    let active = null;
+    function bind(button, detail) {
+      function show() {
+        if (active) {
+          active.classList.remove('active');
+        }
+        active = button;
+        button.classList.add('active');
+        renderDetail(box, detail);
+      }
+      ['mouseenter', 'focus', 'click'].forEach(function (name) {
+        button.addEventListener(name, show);
+      });
+      track.appendChild(button);
+      return show;
+    }
+    addTicks(track);
+    let first = null;
+    EXPERIMENTS.forEach(function (e) {
+      const cls = e.verdict === 'KEPT' ? 'bar-kept' : 'bar-out';
+      const label = 'Experiment ' + e.n + ', ' + e.start + ' to ' + e.end + ', ' + e.verdict;
+      const show = bind(makeBar(cls, e.start, e.end, label, String(e.n)), experimentDetail(e));
+      first = first || show;
+    });
+    bind(makeBar('bar-end', END_OF_NIGHT.start, END_OF_NIGHT.end, 'End of night, ' + END_OF_NIGHT.start + ' to ' + END_OF_NIGHT.end, 'End'), endDetail());
+    bind(makeMarker('Morning report at ' + REPORT_AT), reportDetail());
+    first();
+  }
+
+  /* ---------- Terminal replay ---------- */
+  function revealLine(lines, index) {
+    if (index >= lines.length) {
+      return;
+    }
+    lines[index].hidden = false;
+    window.setTimeout(function () { revealLine(lines, index + 1); }, 700);
+  }
+
+  function initTerminal() {
+    const term = document.getElementById('term');
+    if (!term || reduceMotion || !('IntersectionObserver' in window)) {
+      return;
+    }
+    const lines = Array.from(term.querySelectorAll('li'));
+    lines.forEach(function (line) { line.hidden = true; });
+    observeOnce([term], function () { revealLine(lines, 0); });
+  }
+
+  /* ---------- Starfield ---------- */
+  function mulberry32(seed) {
+    let a = seed >>> 0;
+    return function () {
+      a = (a + 0x6D2B79F5) >>> 0;
+      let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function makeStars(count) {
+    const rand = mulberry32(20261222);
+    const stars = [];
+    for (let i = 0; i < count; i += 1) {
+      stars.push({
+        x: rand(), y: rand(), r: 0.4 + rand() * 1.1,
+        speed: 0.001 + rand() * 0.003, phase: rand() * 6.28,
+        twinkles: rand() < 0.12
+      });
+    }
+    return stars;
+  }
+
+  function drawStars(ctx, stars, size, seconds) {
+    ctx.clearRect(0, 0, size.w, size.h);
+    stars.forEach(function (s) {
+      const x = ((s.x + seconds * s.speed) % 1) * size.w;
+      const alpha = s.twinkles ? 0.55 + 0.45 * Math.sin(seconds * 1.5 + s.phase) : 0.75;
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = '#e6e9f2';
+      ctx.beginPath();
+      ctx.arc(x, s.y * size.h, s.r, 0, 6.2832);
+      ctx.fill();
+    });
+    ctx.globalAlpha = 1;
+  }
+
+  function initStars() {
+    const canvas = document.getElementById('stars');
+    const ctx = canvas ? canvas.getContext('2d') : null;
+    if (!ctx) {
+      return;
+    }
+    const stars = makeStars(220);
+    const size = { w: 0, h: 0 };
+    let frameId = 0;
+    function resize() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      size.w = canvas.clientWidth;
+      size.h = canvas.clientHeight;
+      canvas.width = Math.round(size.w * dpr);
+      canvas.height = Math.round(size.h * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    function loop(now) {
+      drawStars(ctx, stars, size, now / 1000);
+      frameId = window.requestAnimationFrame(loop);
+    }
+    function stop() {
+      window.cancelAnimationFrame(frameId);
+      frameId = 0;
+    }
+    resize();
+    window.addEventListener('resize', function () {
+      resize();
+      drawStars(ctx, stars, size, 0);
+    });
+    if (reduceMotion) {
+      drawStars(ctx, stars, size, 0);
+      return;
+    }
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) {
+        stop();
+      } else if (frameId === 0) {
+        frameId = window.requestAnimationFrame(loop);
+      }
+    });
+    frameId = window.requestAnimationFrame(loop);
+  }
+
+  initReveal();
+  initCounts();
+  initTimeline();
+  initTerminal();
+  initStars();
+}());
+</script>
+</body>
+</html>
