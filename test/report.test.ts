@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { functionModel } from "@future-agi/omega-core/testing";
 import { afterEach, describe, expect, it } from "vitest";
-import { Analyst, REPORTER_MAX_OUTPUT_TOKENS, Reporter, callAgent, ideaKey, repeatProblem, validatePick, type AnalystContext, type ReportSource, type TriedIdea } from "../src/agents.ts";
+import { Analyst, REPORTER_MAX_OUTPUT_TOKENS, Reporter, callAgent, ideaKey, modelFromEnv, repeatProblem, validatePick, type AnalystContext, type ReportSource, type TriedIdea } from "../src/agents.ts";
 import { PICK, jobTable } from "../src/fakes/harness.ts";
 import { saveNight, type FinalRecord, type NightState } from "../src/night-state.ts";
 import { gatherFacts, headline, numbersIn, plainReport, reportProblems, writeMorning } from "../src/report.ts";
@@ -242,6 +242,61 @@ describe("the morning report", () => {
     expect(reporter.costUsd).toBeGreaterThanOrEqual(0); // the cost is still tracked
     await callAgent({ id: model.id, providers: [model] }, { name: "Plain", instructions: "x" }, "hi");
     expect(allowances[1]).toBeUndefined();
+  });
+});
+
+/** A fake Anthropic Messages endpoint: keeps each request body and answers `text`, stopped for `stopReason`. */
+function fakeAnthropic(text: string, stopReason: "end_turn" | "max_tokens") {
+  const bodies: Record<string, unknown>[] = [];
+  const fetchImpl = (async (_url: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    bodies.push(body);
+    const message = { id: "msg_1", type: "message", role: "assistant", model: "x", content: [{ type: "text", text }], stop_reason: stopReason, stop_sequence: null, usage: { input_tokens: 50, output_tokens: 10 } };
+    if (body.stream !== true) return new Response(JSON.stringify(message), { status: 200, headers: { "content-type": "application/json" } });
+    const events: [string, unknown][] = [
+      ["message_start", { type: "message_start", message: { ...message, content: [], stop_reason: null, usage: { input_tokens: 50, output_tokens: 0 } } }],
+      ["content_block_start", { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }],
+      ["content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } }],
+      ["content_block_stop", { type: "content_block_stop", index: 0 }],
+      ["message_delta", { type: "message_delta", delta: { stop_reason: stopReason, stop_sequence: null }, usage: { output_tokens: 10 } }],
+      ["message_stop", { type: "message_stop" }],
+    ];
+    return new Response(events.map(([name, data]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`).join(""), { status: 200, headers: { "content-type": "text/event-stream" } });
+  }) as unknown as typeof fetch;
+  return { bodies, fetchImpl };
+}
+
+describe("the Reporter's output allowance through Omega's own runAgent", () => {
+  const env = { OMEGA_MODEL: "anthropic:claude-sonnet-5-5", ANTHROPIC_API_KEY: "test-key" } as NodeJS.ProcessEnv;
+
+  it("sends max_tokens 32000 to the provider for the Reporter, and 4096 as before for the other agents", async () => {
+    const fake = fakeAnthropic("A report.", "end_turn");
+    const model = modelFromEnv(env, { fetch: fake.fetchImpl });
+    const reporter = new Reporter(model);
+    expect(await reporter.write("FACTS")).toBe("A report.");
+    expect(fake.bodies[0]?.max_tokens).toBe(REPORTER_MAX_OUTPUT_TOKENS);
+    expect(reporter.cutNote).toBeUndefined();
+    expect(reporter.costUsd).toBeGreaterThan(0);
+    await callAgent(model, { name: "Plain", instructions: "x" }, "hi");
+    expect(fake.bodies[1]?.max_tokens).toBe(4096);
+  });
+
+  it("says the answer was cut at the output limit when the provider stopped it there", async () => {
+    const fake = fakeAnthropic("# Morning report\nThe first experiment, and then the", "max_tokens");
+    const reporter = new Reporter(modelFromEnv(env, { fetch: fake.fetchImpl }));
+    expect(await reporter.write("FACTS")).toContain("and then the");
+    expect(reporter.cutNote).toBe(`the Reporter's answer was cut at the output limit of ${REPORTER_MAX_OUTPUT_TOKENS} tokens`);
+  });
+
+  it("keeps a cut answer refused, with the cut named in the log and in morning.refused.md", async () => {
+    const n = night();
+    const messages: string[] = [];
+    const cut = "the Reporter's answer was cut at the output limit of 32000 tokens";
+    const reporter: ReportSource = { costUsd: 0, cutNote: cut, write: async () => "# Morning report\nIt stopped part-way and the" };
+    const result = await writeMorning({ runsRoot: n.runsRoot, dir: n.dir, baselineMs: 747_000, reporter, ledger: n.ledger, overBudget: false, log: (message) => void messages.push(message) });
+    expect(result.source).toBe("plain");
+    expect(messages.join("\n")).toContain(`was refused (${cut}; `);
+    expect(readFileSync(join(n.dir, "morning.refused.md"), "utf8")).toContain(`Refused because: ${cut}; `);
   });
 });
 

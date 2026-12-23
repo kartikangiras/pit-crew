@@ -1,4 +1,4 @@
-import { createProviderFromModel, runAgent, tool, type ModelProvider } from "@future-agi/omega-core";
+import { AnthropicMessagesProvider, createProviderFromModel, createRetryingModelProvider, runAgent, tool, withRefusedRetry, type ModelProvider } from "@future-agi/omega-core";
 import { isDatabaseName } from "./targets.ts";
 import { estimateChange, type SimJob } from "./timekeeper/calculator.ts";
 import { formatDuration } from "./util.ts";
@@ -9,21 +9,73 @@ export interface AgentModel {
   /** The model id the agent is configured with, such as `anthropic:claude-sonnet-5-5`. */
   id: string;
   providers?: ModelProvider[];
+  /** The output allowance an agent gets when its spec names none: what the provider would apply by itself. */
+  defaultMaxOutputTokens?: number;
+}
+
+/**
+ * The most tokens the Reporter's answer may have. A long night's report (twenty experiments, each with its links and checks)
+ * runs to well over the few thousand tokens a provider allows by default, and a report cut part-way is refused.
+ */
+export const REPORTER_MAX_OUTPUT_TOKENS = 32_000;
+
+/** What Omega's Anthropic provider sends as `max_tokens` when nothing else is set (AnthropicMessagesOptions.maxTokens). */
+const ANTHROPIC_DEFAULT_MAX_TOKENS = 4096;
+
+/** The base URL as Omega reads it from ANTHROPIC_BASE_URL: no trailing slash, and no /v1 or /v1/messages the provider adds itself. */
+function anthropicBaseUrl(raw: string): string {
+  let url = raw;
+  while (url.endsWith("/")) url = url.slice(0, -1);
+  for (const suffix of ["/v1/messages", "/v1"]) {
+    if (url.toLowerCase().endsWith(suffix)) return url.slice(0, url.length - suffix.length);
+  }
+  return url;
 }
 
 /**
  * The model named by OMEGA_MODEL, with a provider built from `env` itself: its key and ANTHROPIC_BASE_URL are read from
  * the object we pass, never from process.env, so settings loaded from a file reach Omega without being put there.
+ *
+ * Omega's Anthropic provider sends the LOWER of a request's `maxOutputTokens` and its own `maxTokens` option (4096 unless
+ * set), and `createProviderFromModel` offers no way to set that option, so a larger allowance never reaches the model.
+ * For `anthropic:` and `claude:` models the crew therefore builds the provider itself, with the ceiling raised to the
+ * Reporter's allowance; the other agents keep the 4096 they always had through `defaultMaxOutputTokens`.
  */
-export function modelFromEnv(env: NodeJS.ProcessEnv = process.env): AgentModel {
+export function modelFromEnv(env: NodeJS.ProcessEnv = process.env, options: { fetch?: typeof fetch } = {}): AgentModel {
   const id = env.OMEGA_MODEL?.trim();
   if (!id) throw new Error("OMEGA_MODEL is not set; name the model as vendor:model");
-  return { id, providers: [createProviderFromModel(id, { env })] };
+  const vendor = id.slice(0, Math.max(0, id.indexOf(":"))).toLowerCase();
+  if (vendor !== "anthropic" && vendor !== "claude") {
+    return { id, providers: [createProviderFromModel(id, { env, ...(options.fetch ? { fetch: options.fetch } : {}) })] };
+  }
+  const setting = (name: string): string => env[name]?.trim() ?? "";
+  const apiKey = setting("ANTHROPIC_API_KEY") || setting("ANTHROPIC_AUTH_TOKEN");
+  const base = env.ANTHROPIC_BASE_URL?.trim();
+  const baseUrl = base ? anthropicBaseUrl(base) : undefined;
+  const provider = new AnthropicMessagesProvider({
+    id,
+    model: id.slice(id.indexOf(":") + 1),
+    authMode: "apiKey",
+    token: () => apiKey,
+    maxTokens: REPORTER_MAX_OUTPUT_TOKENS,
+    ...(baseUrl ? { baseUrl } : {}),
+    ...(options.fetch ? { fetch: options.fetch } : {}),
+    ...(env.OMEGA_ANTHROPIC_SERVER_TOOLS?.trim().toLowerCase() === "off" ? { serverTools: false as const } : {}),
+  });
+  // The retry createProviderFromModel puts round every provider it builds, unless OMEGA_MODEL_RETRY turns it off.
+  const retry = !["off", "0", "false"].includes((env.OMEGA_MODEL_RETRY?.trim() ?? "").toLowerCase());
+  return {
+    id,
+    providers: [retry ? createRetryingModelProvider(provider, withRefusedRetry({})) : provider],
+    defaultMaxOutputTokens: ANTHROPIC_DEFAULT_MAX_TOKENS,
+  };
 }
 
 export interface AgentCall {
   content: string;
   costUsd: number;
+  /** Set when the model stopped because its answer reached the output limit: the answer in `content` is cut part-way. */
+  cut?: { tokens: number | undefined };
 }
 
 /** Run one Omega agent once and say what it cost. */
@@ -32,18 +84,24 @@ export async function callAgent(
   spec: { name: string; instructions: string; tools?: ReturnType<typeof tool>[]; maxOutputTokens?: number },
   input: string,
 ): Promise<AgentCall> {
+  const allowance = spec.maxOutputTokens ?? model.defaultMaxOutputTokens;
   const result = await runAgent(
     { name: spec.name, instructions: spec.instructions, model: model.id, tools: spec.tools ?? [] },
     input,
     {
       ...(model.providers ? { providers: model.providers } : {}),
-      // An explicit allowance for the answer: without one the provider's own default cuts a long answer part-way.
-      ...(spec.maxOutputTokens === undefined ? {} : { run: { modelSettings: { maxOutputTokens: spec.maxOutputTokens } } }),
+      // An explicit allowance for the answer (run.modelSettings): it reaches the request only up to the provider's own ceiling, see modelFromEnv.
+      ...(allowance === undefined ? {} : { run: { modelSettings: { maxOutputTokens: allowance } } }),
     },
   );
   const usage = result.usage;
   const tokens = (usage?.inputTokens ?? 0) * 3e-6 + (usage?.outputTokens ?? 0) * 15e-6;
-  return { content: typeof result.content === "string" ? result.content : "", costUsd: usage?.costUsd ?? usage?.providerReportedCost ?? tokens };
+  return {
+    content: typeof result.content === "string" ? result.content : "",
+    costUsd: usage?.costUsd ?? usage?.providerReportedCost ?? tokens,
+    // RunOutput.outputTruncation: the provider stopped the answer at its output limit (Anthropic's stop_reason max_tokens).
+    ...(result.outputTruncation?.reason === "output_limit" ? { cut: { tokens: allowance } } : {}),
+  };
 }
 
 /** The first JSON object in a model's answer. */
@@ -271,23 +329,20 @@ The line in the facts that begins "Stage time", "Nothing was kept" or "The night
 Use these sections, in this order: "# Morning report" with the headline first (stage time before and after), "## Experiments" (each with its verdict, the reason and its links: pull request, runs, Inspector checks),
 "## Needs you (YOUR CALL)", "## Thrown out and why", "## Spending". If a section has nothing in it, say so in one line.`;
 
-/**
- * The most tokens the Reporter's answer may have. A long night's report (twenty experiments, each with its links and checks)
- * runs to well over the few thousand tokens a provider allows by default, and a report cut part-way is refused.
- */
-export const REPORTER_MAX_OUTPUT_TOKENS = 32_000;
-
 /** Anything that can turn the night's facts into a report; the Reporter is one, the tests have another. */
 export interface ReportSource {
   /** Write the report for these facts. `problem` names what was wrong with the last try, if any. */
   write(facts: string, problem?: string): Promise<string>;
   costUsd: number;
+  /** Set by `write` when the last answer was cut at the output limit, else undefined: "the Reporter's answer was cut at the output limit of N tokens". */
+  cutNote?: string | undefined;
 }
 
 /** The Reporter: an Omega agent with a model. It only writes up facts that plain code gathered from saved records. */
 export class Reporter implements ReportSource {
   private readonly model: AgentModel;
   costUsd = 0;
+  cutNote: string | undefined;
 
   constructor(model: AgentModel) {
     this.model = model;
@@ -300,6 +355,7 @@ export class Reporter implements ReportSource {
       `FACTS:\n${facts}${problem ? `\n\nYour last report was refused: ${problem}\nWrite it again.` : ""}`,
     );
     this.costUsd += call.costUsd;
+    this.cutNote = call.cut ? `the Reporter's answer was cut at the output limit${call.cut.tokens === undefined ? "" : ` of ${call.cut.tokens} tokens`}` : undefined;
     return call.content;
   }
 }
