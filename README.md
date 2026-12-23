@@ -138,6 +138,11 @@ pnpm run crew -- --until 06:30           # the same, until the next 06:30 local 
 - Jobs are delayed only with `needs:` on a timer job.
 - The same command after a kill carries on, with the same end time.
 
+## AI tools used besides Tirion
+
+- **Claude Code.** Anthropic's coding agent wrote the prompts for the Tirion sessions that built Pit Crew, read their diffs, and ran git and `gh`.
+- **Claude models from Anthropic.** Omega's three agents call the model named in `OMEGA_MODEL` (`.env.example` sets `anthropic:claude-sonnet-5-5`). Tirion itself ran on Claude Sonnet 5.5 and Claude Haiku 5.5.
+
 ## Links
 
 - Landing page: <https://kartikangiras.github.io/pit-crew/>
