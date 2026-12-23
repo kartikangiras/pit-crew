@@ -4,77 +4,115 @@
 <style>
 text { font-family: ui-sans-serif, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #e2e8f0; font-size: 13px; }
 .m { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-.h { font-size: 15px; font-weight: bold; }
-.big { font-size: 18px; font-weight: bold; }
-.s { fill: #94a3b8; }
-.cell { fill: #1e293b; stroke: #475569; stroke-width: 1.5; }
+.h { font-size: 15px; font-weight: bold; fill: #f1f2f5; letter-spacing: -0.01em; }
+.big { font-size: 18px; font-weight: bold; fill: #f1f2f5; letter-spacing: -0.01em; }
+.s { fill: #9aa3b5; }
+.tag { fill: #cbd5e1; }
+.cn { font-weight: bold; fill: #f1f2f5; }
+.cell { fill: url(#bf); stroke: #38bdf8; stroke-opacity: 0.7; stroke-width: 1.5; }
+.lane { fill: url(#bf); stroke: #334155; stroke-width: 1.5; }
 .mk { font-size: 26px; font-weight: bold; text-anchor: middle; transform-box: fill-box; transform-origin: center; animation: reach 10s linear infinite backwards; }
 .ok { fill: #22c55e; }
 .no { fill: #ef4444; }
 .na { fill: #94a3b8; }
 .x { animation-name: reachx; }
-.sweep { fill: none; stroke: #38bdf8; stroke-width: 3; opacity: 0; animation: sweep 10s linear infinite; }
+.sweep { fill: url(#band); opacity: 0; animation: sweep 10s linear infinite; }
+.breathe { transform-box: fill-box; transform-origin: center; animation: breathe 4s ease-in-out infinite; }
 @keyframes sweep { 0% { opacity: 0; } 2% { opacity: 1; } 10% { opacity: 1; } 12% { opacity: 0; } 100% { opacity: 0; } }
 @keyframes reach { 0% { opacity: 0.45; } 2% { opacity: 1; } 100% { opacity: 1; } }
 @keyframes reachx { 0% { opacity: 0.45; transform: scale(1); } 2% { opacity: 1; transform: scale(1.35); } 6% { opacity: 1; transform: scale(1); } 10% { opacity: 1; transform: scale(1.35); } 12% { opacity: 1; transform: scale(1); } 100% { opacity: 1; transform: scale(1); } }
+@keyframes breathe { 0% { transform: scale(1); } 50% { transform: scale(1.025); } 100% { transform: scale(1); } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
 </style>
-<rect x="1" y="1" width="958" height="390" rx="16" fill="#0f172a" stroke="#334155"/>
-<text x="24" y="32" class="big">The Inspector: four checks, all must pass</text>
+<defs>
+<linearGradient id="cg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0d0f14"/><stop offset="1" stop-color="#08090c"/></linearGradient>
+<linearGradient id="bd" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2a2f3a"/><stop offset="1" stop-color="#15181e"/></linearGradient>
+<linearGradient id="bf" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1a1e27"/><stop offset="1" stop-color="#12151c"/></linearGradient>
+<linearGradient id="band" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#38bdf8" stop-opacity="0"/><stop offset="0.5" stop-color="#38bdf8" stop-opacity="0.28"/><stop offset="1" stop-color="#38bdf8" stop-opacity="0"/></linearGradient>
+<linearGradient id="gk" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#22c55e" stop-opacity="0.2"/><stop offset="1" stop-color="#22c55e" stop-opacity="0.08"/></linearGradient>
+<linearGradient id="gt" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ef4444" stop-opacity="0.2"/><stop offset="1" stop-color="#ef4444" stop-opacity="0.08"/></linearGradient>
+<radialGradient id="rg" cx="0.5" cy="0" r="0.5"><stop offset="0" stop-color="#5b7cff" stop-opacity="0.1"/><stop offset="1" stop-color="#5b7cff" stop-opacity="0"/></radialGradient>
+<pattern id="dots" width="6" height="6" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r="0.5" fill="#ffffff" fill-opacity="0.06"/></pattern>
+<clipPath id="cc"><rect width="960" height="392" rx="16"/></clipPath>
+<filter id="gl" filterUnits="userSpaceOnUse" x="0" y="0" width="960" height="392"><feGaussianBlur stdDeviation="6"/></filter>
+<filter id="gs" filterUnits="userSpaceOnUse" x="0" y="0" width="960" height="392"><feGaussianBlur stdDeviation="2.5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+<filter id="sh" filterUnits="userSpaceOnUse" x="0" y="0" width="960" height="392"><feDropShadow dx="0" dy="8" stdDeviation="6" flood-color="#000000" flood-opacity="0.5"/></filter>
+</defs>
 
-<rect class="cell" x="24" y="48" width="216" height="70" rx="10"/>
-<text x="36" y="70" class="m" style="font-weight:bold">same-tests-passed</text>
+<rect width="960" height="392" rx="16" fill="url(#cg)"/>
+<g clip-path="url(#cc)"><rect width="960" height="392" fill="url(#dots)"/><ellipse cx="480" cy="0" rx="520" ry="240" fill="url(#rg)"/></g>
+<rect x="0.5" y="0.5" width="959" height="391" rx="15.5" fill="none" stroke="url(#bd)"/>
+
+<text x="24" y="32" class="big">The Inspector: four checks, all must pass</text>
+<rect x="844" y="14" width="100" height="24" rx="12" fill="#1a1e27" stroke="#2a2f3a"/>
+<circle cx="860" cy="26" r="3.5" fill="#22c55e" filter="url(#gs)"/>
+<text x="872" y="31" class="m tag">4 CHECKS</text>
+
+<rect x="24" y="48" width="216" height="70" rx="12" fill="none" stroke="#38bdf8" stroke-width="2" opacity="0.3" filter="url(#gl)"/>
+<rect class="cell" x="24" y="48" width="216" height="70" rx="12" filter="url(#sh)"/>
+<line x1="36" y1="49.5" x2="228" y2="49.5" stroke="#fff" stroke-opacity="0.08"/>
+<text x="36" y="70" class="m cn">same-tests-passed</text>
 <text x="36" y="90" class="s">old runs' passing tests</text>
 <text x="36" y="107" class="s">still pass in new runs</text>
-<rect class="cell" x="252" y="48" width="216" height="70" rx="10"/>
-<text x="264" y="70" class="m" style="font-weight:bold">same-code-covered</text>
+<rect x="252" y="48" width="216" height="70" rx="12" fill="none" stroke="#38bdf8" stroke-width="2" opacity="0.3" filter="url(#gl)"/>
+<rect class="cell" x="252" y="48" width="216" height="70" rx="12" filter="url(#sh)"/>
+<line x1="264" y1="49.5" x2="456" y2="49.5" stroke="#fff" stroke-opacity="0.08"/>
+<text x="264" y="70" class="m cn">same-code-covered</text>
 <text x="264" y="90" class="s">driver lines the old runs</text>
 <text x="264" y="107" class="s">covered stay covered</text>
-<rect class="cell" x="480" y="48" width="216" height="70" rx="10"/>
-<text x="492" y="70" class="m" style="font-weight:bold">diff-clean</text>
+<rect x="480" y="48" width="216" height="70" rx="12" fill="none" stroke="#38bdf8" stroke-width="2" opacity="0.3" filter="url(#gl)"/>
+<rect class="cell" x="480" y="48" width="216" height="70" rx="12" filter="url(#sh)"/>
+<line x1="492" y1="49.5" x2="684" y2="49.5" stroke="#fff" stroke-opacity="0.08"/>
+<text x="492" y="70" class="m cn">diff-clean</text>
 <text x="492" y="90" class="s">no skipped or weakened</text>
 <text x="492" y="107" class="s">steps, no removed jobs</text>
-<rect class="cell" x="708" y="48" width="216" height="70" rx="10"/>
-<text x="720" y="70" class="m" style="font-weight:bold">planted-bug-caught</text>
+<rect x="708" y="48" width="216" height="70" rx="12" fill="none" stroke="#38bdf8" stroke-width="2" opacity="0.3" filter="url(#gl)"/>
+<rect class="cell" x="708" y="48" width="216" height="70" rx="12" filter="url(#sh)"/>
+<line x1="720" y1="49.5" x2="912" y2="49.5" stroke="#fff" stroke-opacity="0.08"/>
+<text x="720" y="70" class="m cn">planted-bug-caught</text>
 <text x="720" y="90" class="s">a planted bug must fail</text>
 <text x="720" y="107" class="s">the changed job's tests</text>
 
-<text x="24" y="150" class="h">Oracle split · fork PR #13</text>
-<rect x="724" y="130" width="200" height="28" rx="14" fill="#1e293b" stroke="#22c55e" stroke-width="2"/>
+<text x="24" y="150" class="h">Oracle split · fork <tspan class="m">PR #13</tspan></text>
+<g class="breathe">
+<rect x="724" y="130" width="200" height="28" rx="14" fill="none" stroke="#22c55e" stroke-width="2" opacity="0.4" filter="url(#gl)"/>
+<rect x="724" y="130" width="200" height="28" rx="14" fill="url(#gk)" stroke="#22c55e" stroke-width="1.5"/>
 <text x="824" y="149" class="m" text-anchor="middle">KEPT · merged</text>
+</g>
 
-<rect class="cell" x="24" y="162" width="216" height="56" rx="10"/>
-<rect class="cell" x="252" y="162" width="216" height="56" rx="10"/>
-<rect class="cell" x="480" y="162" width="216" height="56" rx="10"/>
-<rect class="cell" x="708" y="162" width="216" height="56" rx="10"/>
-<text class="mk ok" x="132" y="199" style="animation-delay:0s">✓</text>
-<text class="mk ok" x="360" y="199" style="animation-delay:1.2s">✓</text>
-<text class="mk ok" x="588" y="199" style="animation-delay:2.4s">✓</text>
-<text class="mk ok" x="816" y="199" style="animation-delay:3.6s">✓</text>
-<rect class="sweep" x="24" y="162" width="216" height="56" rx="10" style="animation-delay:0s"/>
-<rect class="sweep" x="252" y="162" width="216" height="56" rx="10" style="animation-delay:1.2s"/>
-<rect class="sweep" x="480" y="162" width="216" height="56" rx="10" style="animation-delay:2.4s"/>
-<rect class="sweep" x="708" y="162" width="216" height="56" rx="10" style="animation-delay:3.6s"/>
+<rect class="lane" x="24" y="162" width="216" height="56" rx="12"/>
+<rect class="lane" x="252" y="162" width="216" height="56" rx="12"/>
+<rect class="lane" x="480" y="162" width="216" height="56" rx="12"/>
+<rect class="lane" x="708" y="162" width="216" height="56" rx="12"/>
+<text class="mk ok" x="132" y="199" filter="url(#gs)" style="animation-delay:0s">✓</text>
+<text class="mk ok" x="360" y="199" filter="url(#gs)" style="animation-delay:1.2s">✓</text>
+<text class="mk ok" x="588" y="199" filter="url(#gs)" style="animation-delay:2.4s">✓</text>
+<text class="mk ok" x="816" y="199" filter="url(#gs)" style="animation-delay:3.6s">✓</text>
+<rect class="sweep" x="24" y="162" width="216" height="56" rx="12" style="animation-delay:0s"/>
+<rect class="sweep" x="252" y="162" width="216" height="56" rx="12" style="animation-delay:1.2s"/>
+<rect class="sweep" x="480" y="162" width="216" height="56" rx="12" style="animation-delay:2.4s"/>
+<rect class="sweep" x="708" y="162" width="216" height="56" rx="12" style="animation-delay:3.6s"/>
 
-<text x="24" y="250" class="h">Delay change · fork PR #17</text>
-<rect x="724" y="230" width="200" height="28" rx="14" fill="#1e293b" stroke="#ef4444" stroke-width="2"/>
+<text x="24" y="250" class="h">Delay change · fork <tspan class="m">PR #17</tspan></text>
+<rect x="724" y="230" width="200" height="28" rx="14" fill="none" stroke="#ef4444" stroke-width="2" opacity="0.4" filter="url(#gl)"/>
+<rect x="724" y="230" width="200" height="28" rx="14" fill="url(#gt)" stroke="#ef4444" stroke-width="1.5"/>
 <text x="824" y="249" class="m" text-anchor="middle">THROWN_OUT · closed</text>
 
-<rect class="cell" x="24" y="264" width="216" height="80" rx="10"/>
-<rect class="cell" x="252" y="264" width="216" height="80" rx="10"/>
-<rect class="cell" x="480" y="264" width="216" height="80" rx="10"/>
-<rect class="cell" x="708" y="264" width="216" height="80" rx="10"/>
+<rect class="lane" x="24" y="264" width="216" height="80" rx="12"/>
+<rect class="lane" x="252" y="264" width="216" height="80" rx="12"/>
+<rect class="lane" x="480" y="264" width="216" height="80" rx="12"/>
+<rect class="lane" x="708" y="264" width="216" height="80" rx="12"/>
 <text class="mk na" x="132" y="312" style="animation-delay:4.8s">–</text>
-<text class="mk no x" x="360" y="292" style="animation-delay:6s">✗</text>
+<text class="mk no x" x="360" y="292" filter="url(#gs)" style="animation-delay:6s">✗</text>
 <text x="360" y="318" text-anchor="middle" style="fill:#ef4444">lines lost</text>
-<text class="mk no x" x="588" y="292" style="animation-delay:7.2s">✗</text>
+<text class="mk no x" x="588" y="292" filter="url(#gs)" style="animation-delay:7.2s">✗</text>
 <text x="588" y="316" text-anchor="middle" style="fill:#ef4444">added continue-on-error:</text>
 <text x="588" y="333" text-anchor="middle" style="fill:#ef4444">true</text>
 <text class="mk na" x="816" y="312" style="animation-delay:8.4s">–</text>
-<rect class="sweep" x="24" y="264" width="216" height="80" rx="10" style="animation-delay:4.8s"/>
-<rect class="sweep" x="252" y="264" width="216" height="80" rx="10" style="animation-delay:6s"/>
-<rect class="sweep" x="480" y="264" width="216" height="80" rx="10" style="animation-delay:7.2s"/>
-<rect class="sweep" x="708" y="264" width="216" height="80" rx="10" style="animation-delay:8.4s"/>
+<rect class="sweep" x="24" y="264" width="216" height="80" rx="12" style="animation-delay:4.8s"/>
+<rect class="sweep" x="252" y="264" width="216" height="80" rx="12" style="animation-delay:6s"/>
+<rect class="sweep" x="480" y="264" width="216" height="80" rx="12" style="animation-delay:7.2s"/>
+<rect class="sweep" x="708" y="264" width="216" height="80" rx="12" style="animation-delay:8.4s"/>
 
 <text x="24" y="372" class="s">– : the log names only the two ✗ checks as failed</text>
 </svg>

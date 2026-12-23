@@ -1,41 +1,75 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 392" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 408" role="img" aria-labelledby="t d">
 <title id="t">What Night 2 measured</title>
 <desc id="d">Three pairs of bars on one scale compare run times before and after the kept Oracle split: round 1 fell from 543 s to 352 s, the confirm round from 501 s to 417 s, and master at the end of the night from 11m41s to 10m53s.</desc>
 <style>
 text { font-family: ui-sans-serif, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #e2e8f0; font-size: 13px; }
-.h { font-size: 15px; font-weight: bold; }
-.big { font-size: 18px; font-weight: bold; }
-.s { fill: #94a3b8; }
-.pct { font-size: 18px; font-weight: bold; fill: #22c55e; text-anchor: end; }
-.b { fill: #475569; transform-box: fill-box; transform-origin: left center; animation: growb 8s ease-out infinite both; }
-.a { fill: #22c55e; transform-box: fill-box; transform-origin: left center; animation: growa 8s ease-out infinite both; }
+.m { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.h { font-size: 15px; font-weight: bold; fill: #f1f2f5; letter-spacing: -0.01em; }
+.big { font-size: 18px; font-weight: bold; fill: #f1f2f5; letter-spacing: -0.01em; }
+.s { fill: #9aa3b5; }
+.tag { fill: #cbd5e1; }
+.ax { fill: #9aa3b5; text-anchor: middle; }
+.pct { font-size: 22px; font-weight: bold; fill: #22c55e; text-anchor: end; letter-spacing: -0.01em; }
+.b { fill: url(#bg); transform-box: fill-box; transform-origin: left center; animation: growb 8s ease-out infinite both; }
+.a { fill: url(#ag); transform-box: fill-box; transform-origin: left center; animation: growa 8s ease-out infinite both; }
+.ag { fill: #22c55e; opacity: 0.35; transform-box: fill-box; transform-origin: left center; animation: growa 8s ease-out infinite both; }
 @keyframes growb { 0% { transform: scaleX(0); } 12.5% { transform: scaleX(1); } 97% { transform: scaleX(1); } 100% { transform: scaleX(0); } }
 @keyframes growa { 0% { transform: scaleX(0); } 4% { transform: scaleX(0); } 16.5% { transform: scaleX(1); } 97% { transform: scaleX(1); } 100% { transform: scaleX(0); } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
 </style>
-<rect x="1" y="1" width="958" height="390" rx="16" fill="#0f172a" stroke="#334155"/>
+<defs>
+<linearGradient id="cg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0d0f14"/><stop offset="1" stop-color="#08090c"/></linearGradient>
+<linearGradient id="bd" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2a2f3a"/><stop offset="1" stop-color="#15181e"/></linearGradient>
+<linearGradient id="bg" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#3a4252"/><stop offset="1" stop-color="#4b5567"/></linearGradient>
+<linearGradient id="ag" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#16a34a"/><stop offset="1" stop-color="#4ade80"/></linearGradient>
+<radialGradient id="rg" cx="0.5" cy="0" r="0.5"><stop offset="0" stop-color="#5b7cff" stop-opacity="0.1"/><stop offset="1" stop-color="#5b7cff" stop-opacity="0"/></radialGradient>
+<pattern id="dots" width="6" height="6" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r="0.5" fill="#ffffff" fill-opacity="0.06"/></pattern>
+<clipPath id="cc"><rect width="960" height="408" rx="16"/></clipPath>
+<filter id="gl" filterUnits="userSpaceOnUse" x="0" y="0" width="960" height="408"><feGaussianBlur stdDeviation="6"/></filter>
+<filter id="gs" filterUnits="userSpaceOnUse" x="0" y="0" width="960" height="408"><feGaussianBlur stdDeviation="2.5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+</defs>
+
+<rect width="960" height="408" rx="16" fill="url(#cg)"/>
+<g clip-path="url(#cc)"><rect width="960" height="408" fill="url(#dots)"/><ellipse cx="480" cy="0" rx="520" ry="240" fill="url(#rg)"/></g>
+<rect x="0.5" y="0.5" width="959" height="407" rx="15.5" fill="none" stroke="url(#bd)"/>
+
 <text x="24" y="32" class="big">What Night 2 measured</text>
+<rect x="844" y="14" width="100" height="24" rx="12" fill="#1a1e27" stroke="#2a2f3a"/>
+<circle cx="860" cy="26" r="3.5" fill="#22c55e" filter="url(#gs)"/>
+<text x="872" y="31" class="m tag">MEASURED</text>
+
+<g stroke="#ffffff" stroke-opacity="0.07" stroke-width="1">
+<line x1="24" y1="52" x2="24" y2="336"/><line x1="103.9" y1="52" x2="103.9" y2="336"/><line x1="183.8" y1="52" x2="183.8" y2="336"/><line x1="263.7" y1="52" x2="263.7" y2="336"/>
+<line x1="343.5" y1="52" x2="343.5" y2="336"/><line x1="423.4" y1="52" x2="423.4" y2="336"/><line x1="503.3" y1="52" x2="503.3" y2="336"/><line x1="583.2" y1="52" x2="583.2" y2="336"/>
+</g>
+<g class="m ax">
+<text x="24" y="354">0</text><text x="103.9" y="354">100</text><text x="183.8" y="354">200</text><text x="263.7" y="354">300</text>
+<text x="343.5" y="354">400</text><text x="423.4" y="354">500</text><text x="503.3" y="354">600</text><text x="583.2" y="354">700 s</text>
+</g>
 
 <text x="24" y="66" class="h">Round 1 · Oracle split</text>
-<rect class="b" x="24" y="76" width="433.7" height="22" rx="4"/>
+<rect class="b" x="24" y="76" width="433.7" height="22" rx="6"/>
 <text x="467" y="92">before 543 s</text>
-<rect class="a" x="24" y="104" width="281.2" height="22" rx="4"/>
+<rect class="ag" x="24" y="104" width="281.2" height="22" rx="6" filter="url(#gl)"/>
+<rect class="a" x="24" y="104" width="281.2" height="22" rx="6"/>
 <text x="315" y="120">after 352 s</text>
 <text x="936" y="108" class="pct">−35.2%</text>
 
 <text x="24" y="166" class="h">Confirm round</text>
-<rect class="b" x="24" y="176" width="400.4" height="22" rx="4"/>
+<rect class="b" x="24" y="176" width="400.4" height="22" rx="6"/>
 <text x="434" y="192">before 501 s</text>
-<rect class="a" x="24" y="204" width="333.1" height="22" rx="4"/>
+<rect class="ag" x="24" y="204" width="333.1" height="22" rx="6" filter="url(#gl)"/>
+<rect class="a" x="24" y="204" width="333.1" height="22" rx="6"/>
 <text x="367" y="220">after 417 s</text>
 <text x="936" y="208" class="pct">−16.8%</text>
 
 <text x="24" y="266" class="h">Master at the end of night · median of 3 runs</text>
-<rect class="b" x="24" y="276" width="560" height="22" rx="4"/>
+<rect class="b" x="24" y="276" width="560" height="22" rx="6"/>
 <text x="594" y="292">baseline 11m41s (701 s)</text>
-<rect class="a" x="24" y="304" width="521.6" height="22" rx="4"/>
+<rect class="ag" x="24" y="304" width="521.6" height="22" rx="6" filter="url(#gl)"/>
+<rect class="a" x="24" y="304" width="521.6" height="22" rx="6"/>
 <text x="555" y="320">after 10m53s (653 s)</text>
 <text x="936" y="308" class="pct">−6.8%</text>
 
-<text x="24" y="366" class="s">Fork PR #13 · gate and all four Inspector checks passed · $3.30 for the night</text>
+<text x="24" y="386" class="s">Fork PR #13 · gate and all four Inspector checks passed · $3.30 for the night</text>
 </svg>

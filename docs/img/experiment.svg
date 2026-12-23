@@ -4,60 +4,103 @@
 <style>
 text { font-family: ui-sans-serif, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #e2e8f0; font-size: 13px; }
 .m { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-.h { font-size: 15px; font-weight: bold; }
-.big { font-size: 18px; font-weight: bold; }
-.s { fill: #94a3b8; }
-.chip { fill: #1e293b; stroke: #94a3b8; stroke-width: 2; }
-.bar { fill: #38bdf8; transform-box: fill-box; transform-origin: left center; animation: fill 12s ease-in-out infinite; }
+.h { font-size: 15px; font-weight: bold; letter-spacing: -0.01em; }
+.big { font-size: 18px; font-weight: bold; fill: #f1f2f5; letter-spacing: -0.01em; }
+.s { fill: #9aa3b5; }
+.tag { fill: #cbd5e1; }
+.chip { fill: url(#bf); stroke: #94a3b8; stroke-opacity: 0.7; stroke-width: 1.5; }
+.bar { fill: url(#pg); transform-box: fill-box; transform-origin: left center; animation: fill 12s ease-in-out infinite; }
+.head { animation: headmove 12s ease-in-out infinite; }
 .kill { animation: flash 12s linear infinite; }
+.ring { animation: ringpulse 3s ease-in-out infinite; }
 @keyframes fill { 0% { transform: scaleX(0); } 30% { transform: scaleX(0.4286); } 50% { transform: scaleX(0.4286); } 80% { transform: scaleX(1); } 96% { transform: scaleX(1); } 100% { transform: scaleX(0); } }
+@keyframes headmove { 0% { transform: translateX(-798px); } 30% { transform: translateX(-456px); } 50% { transform: translateX(-456px); } 80% { transform: translateX(0); } 96% { transform: translateX(0); } 100% { transform: translateX(-798px); } }
 @keyframes flash { 0% { opacity: 1; } 28% { opacity: 1; } 32% { opacity: 0.2; } 36% { opacity: 1; } 40% { opacity: 0.2; } 44% { opacity: 1; } 48% { opacity: 0.2; } 52% { opacity: 1; } 100% { opacity: 1; } }
+@keyframes ringpulse { 0% { opacity: 0.45; } 50% { opacity: 0.9; } 100% { opacity: 0.45; } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
 </style>
-<rect x="1" y="1" width="958" height="418" rx="16" fill="#0f172a" stroke="#334155"/>
-<text x="24" y="32" class="big">One experiment: eight checkpointed steps</text>
+<defs>
+<linearGradient id="cg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0d0f14"/><stop offset="1" stop-color="#08090c"/></linearGradient>
+<linearGradient id="bd" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2a2f3a"/><stop offset="1" stop-color="#15181e"/></linearGradient>
+<linearGradient id="bf" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1a1e27"/><stop offset="1" stop-color="#12151c"/></linearGradient>
+<linearGradient id="pg" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#38bdf8"/><stop offset="1" stop-color="#22c55e"/></linearGradient>
+<radialGradient id="rg" cx="0.5" cy="0" r="0.5"><stop offset="0" stop-color="#5b7cff" stop-opacity="0.1"/><stop offset="1" stop-color="#5b7cff" stop-opacity="0"/></radialGradient>
+<pattern id="dots" width="6" height="6" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r="0.5" fill="#ffffff" fill-opacity="0.06"/></pattern>
+<clipPath id="cc"><rect width="960" height="420" rx="16"/></clipPath>
+<filter id="gl" filterUnits="userSpaceOnUse" x="0" y="0" width="960" height="420"><feGaussianBlur stdDeviation="6"/></filter>
+<filter id="gs" filterUnits="userSpaceOnUse" x="0" y="0" width="960" height="420"><feGaussianBlur stdDeviation="2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+<filter id="sh" filterUnits="userSpaceOnUse" x="0" y="0" width="960" height="420"><feDropShadow dx="0" dy="8" stdDeviation="6" flood-color="#000000" flood-opacity="0.5"/></filter>
+</defs>
 
-<rect x="78" y="147" width="798" height="6" rx="3" fill="#334155"/>
+<rect width="960" height="420" rx="16" fill="url(#cg)"/>
+<g clip-path="url(#cc)"><rect width="960" height="420" fill="url(#dots)"/><ellipse cx="480" cy="0" rx="520" ry="240" fill="url(#rg)"/></g>
+<rect x="0.5" y="0.5" width="959" height="419" rx="15.5" fill="none" stroke="url(#bd)"/>
+
+<text x="24" y="32" class="big">One experiment: eight checkpointed steps</text>
+<rect x="804" y="14" width="140" height="24" rx="12" fill="#1a1e27" stroke="#2a2f3a"/>
+<circle cx="820" cy="26" r="3.5" fill="#ef4444" filter="url(#gs)"/>
+<text x="832" y="31" class="m tag">PULL THE PLUG</text>
+
+<rect x="78" y="147" width="798" height="6" rx="3" fill="#232833"/>
 <rect class="bar" x="78" y="147" width="798" height="6" rx="3"/>
+<rect class="bar" x="78" y="147" width="798" height="6" rx="3" fill="url(#pg)" opacity="0.5" filter="url(#gl)"/>
+<g class="head"><circle cx="876" cy="150" r="7" fill="#7dd3fc" opacity="0.6" filter="url(#gl)"/><circle cx="876" cy="150" r="3.5" fill="#ffffff"/></g>
+
+<g stroke="#475569" stroke-width="1.5" stroke-linecap="round">
+<line x1="78" y1="110" x2="78" y2="144"/><line x1="192" y1="110" x2="192" y2="144"/><line x1="306" y1="110" x2="306" y2="144"/><line x1="420" y1="110" x2="420" y2="144"/>
+<line x1="534" y1="110" x2="534" y2="144"/><line x1="648" y1="110" x2="648" y2="144"/><line x1="762" y1="110" x2="762" y2="144"/><line x1="876" y1="110" x2="876" y2="144"/>
+</g>
 
 <g class="m">
-<line x1="78" y1="110" x2="78" y2="144" stroke="#475569" stroke-width="2"/>
-<line x1="192" y1="110" x2="192" y2="144" stroke="#475569" stroke-width="2"/>
-<line x1="306" y1="110" x2="306" y2="144" stroke="#475569" stroke-width="2"/>
-<line x1="420" y1="110" x2="420" y2="144" stroke="#475569" stroke-width="2"/>
-<line x1="534" y1="110" x2="534" y2="144" stroke="#475569" stroke-width="2"/>
-<line x1="648" y1="110" x2="648" y2="144" stroke="#475569" stroke-width="2"/>
-<line x1="762" y1="110" x2="762" y2="144" stroke="#475569" stroke-width="2"/>
-<line x1="876" y1="110" x2="876" y2="144" stroke="#475569" stroke-width="2"/>
-
-<rect class="chip" x="30" y="70" width="96" height="40" rx="12"/>
+<rect x="30" y="70" width="96" height="40" rx="12" fill="none" stroke="#94a3b8" stroke-width="2" opacity="0.3" filter="url(#gl)"/>
+<rect class="chip" x="30" y="70" width="96" height="40" rx="12" filter="url(#sh)"/>
+<line x1="42" y1="71.5" x2="114" y2="71.5" stroke="#fff" stroke-opacity="0.08"/>
 <text x="78" y="95" text-anchor="middle">pick</text>
-<rect class="chip" x="144" y="70" width="96" height="40" rx="12"/>
+<rect x="144" y="70" width="96" height="40" rx="12" fill="none" stroke="#94a3b8" stroke-width="2" opacity="0.3" filter="url(#gl)"/>
+<rect class="chip" x="144" y="70" width="96" height="40" rx="12" filter="url(#sh)"/>
+<line x1="156" y1="71.5" x2="228" y2="71.5" stroke="#fff" stroke-opacity="0.08"/>
 <text x="192" y="95" text-anchor="middle">change</text>
-<rect class="chip" x="258" y="70" width="96" height="40" rx="12"/>
+<rect x="258" y="70" width="96" height="40" rx="12" fill="none" stroke="#94a3b8" stroke-width="2" opacity="0.3" filter="url(#gl)"/>
+<rect class="chip" x="258" y="70" width="96" height="40" rx="12" filter="url(#sh)"/>
+<line x1="270" y1="71.5" x2="342" y2="71.5" stroke="#fff" stroke-opacity="0.08"/>
 <text x="306" y="95" text-anchor="middle">gate</text>
-<rect class="chip" x="372" y="70" width="96" height="40" rx="12" style="stroke:#ef4444"/>
+<rect x="372" y="70" width="96" height="40" rx="12" fill="none" stroke="#ef4444" stroke-width="2" opacity="0.4" filter="url(#gl)"/>
+<rect class="chip" x="372" y="70" width="96" height="40" rx="12" filter="url(#sh)" style="stroke:#ef4444"/>
+<line x1="384" y1="71.5" x2="456" y2="71.5" stroke="#fff" stroke-opacity="0.08"/>
 <text x="420" y="95" text-anchor="middle">time</text>
-<rect class="chip" x="486" y="70" width="96" height="40" rx="12"/>
+<rect x="486" y="70" width="96" height="40" rx="12" fill="none" stroke="#94a3b8" stroke-width="2" opacity="0.3" filter="url(#gl)"/>
+<rect class="chip" x="486" y="70" width="96" height="40" rx="12" filter="url(#sh)"/>
+<line x1="498" y1="71.5" x2="570" y2="71.5" stroke="#fff" stroke-opacity="0.08"/>
 <text x="534" y="95" text-anchor="middle">inspect</text>
-<rect class="chip" x="600" y="70" width="96" height="40" rx="12"/>
+<rect x="600" y="70" width="96" height="40" rx="12" fill="none" stroke="#94a3b8" stroke-width="2" opacity="0.3" filter="url(#gl)"/>
+<rect class="chip" x="600" y="70" width="96" height="40" rx="12" filter="url(#sh)"/>
+<line x1="612" y1="71.5" x2="684" y2="71.5" stroke="#fff" stroke-opacity="0.08"/>
 <text x="648" y="95" text-anchor="middle">confirm</text>
-<rect class="chip" x="714" y="70" width="96" height="40" rx="12"/>
+<rect x="714" y="70" width="96" height="40" rx="12" fill="none" stroke="#94a3b8" stroke-width="2" opacity="0.3" filter="url(#gl)"/>
+<rect class="chip" x="714" y="70" width="96" height="40" rx="12" filter="url(#sh)"/>
+<line x1="726" y1="71.5" x2="798" y2="71.5" stroke="#fff" stroke-opacity="0.08"/>
 <text x="762" y="95" text-anchor="middle">merge</text>
-<rect class="chip" x="828" y="70" width="96" height="40" rx="12"/>
+<rect x="828" y="70" width="96" height="40" rx="12" fill="none" stroke="#94a3b8" stroke-width="2" opacity="0.3" filter="url(#gl)"/>
+<rect class="chip" x="828" y="70" width="96" height="40" rx="12" filter="url(#sh)"/>
+<line x1="840" y1="71.5" x2="912" y2="71.5" stroke="#fff" stroke-opacity="0.08"/>
 <text x="876" y="95" text-anchor="middle">record</text>
 </g>
 
-<g fill="#e2e8f0" stroke="#0f172a" stroke-width="2">
-<circle cx="78" cy="150" r="6"/><circle cx="192" cy="150" r="6"/><circle cx="306" cy="150" r="6"/>
-<circle cx="420" cy="150" r="6"/><circle cx="534" cy="150" r="6"/><circle cx="648" cy="150" r="6"/>
-<circle cx="762" cy="150" r="6"/><circle cx="876" cy="150" r="6"/>
+<g class="ring" fill="none" stroke="#7dd3fc" stroke-width="1.5" filter="url(#gs)">
+<circle cx="78" cy="150" r="9"/><circle cx="192" cy="150" r="9"/><circle cx="306" cy="150" r="9"/><circle cx="420" cy="150" r="9"/>
+<circle cx="534" cy="150" r="9"/><circle cx="648" cy="150" r="9"/><circle cx="762" cy="150" r="9"/><circle cx="876" cy="150" r="9"/>
+</g>
+<g fill="#e2e8f0" stroke="#0d0f14" stroke-width="2">
+<circle cx="78" cy="150" r="5"/><circle cx="192" cy="150" r="5"/><circle cx="306" cy="150" r="5"/>
+<circle cx="420" cy="150" r="5"/><circle cx="534" cy="150" r="5"/><circle cx="648" cy="150" r="5"/>
+<circle cx="762" cy="150" r="5"/><circle cx="876" cy="150" r="5"/>
 </g>
 <text x="30" y="180" class="s">● checkpoint after each step</text>
 
 <g class="kill">
-<circle cx="420" cy="150" r="12" fill="none" stroke="#ef4444" stroke-width="3"/>
-<line x1="420" y1="164" x2="420" y2="236" stroke="#ef4444" stroke-width="2"/>
+<circle cx="420" cy="150" r="16" fill="#ef4444" opacity="0.3" filter="url(#gl)"/>
+<circle cx="420" cy="150" r="12" fill="none" stroke="#ef4444" stroke-width="3" filter="url(#gs)"/>
+<line x1="420" y1="164" x2="420" y2="236" stroke="#ef4444" stroke-width="2" stroke-linecap="round"/>
 <text x="432" y="190" class="m h" style="fill:#ef4444">kill -9</text>
 </g>
 <text x="432" y="228" class="m">at 07:25:07 IST, while run pipeline-1 was queued</text>
