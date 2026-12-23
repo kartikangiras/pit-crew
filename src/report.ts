@@ -235,7 +235,9 @@ export async function writeMorning(options: MorningOptions): Promise<{ source: "
         const problems = reportProblems(written, facts);
         if (problems.length === 0) text = written;
         else {
-          problem = problems.join("; ");
+          // A cut answer is refused by the same check as before; the note only says why it is incomplete.
+          const cut = options.reporter.cutNote;
+          problem = [...(cut ? [cut] : []), ...problems].join("; ");
           refused = written;
         }
       } catch (error) {
