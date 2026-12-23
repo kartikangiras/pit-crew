@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 392" role="img" aria-labelledby="t d">
+<title id="t">The Inspector: four checks, all must pass</title>
+<desc id="d">The Inspector runs four checks on a change. The Oracle split (fork PR #13) passed all four and was kept. The delay change (fork PR #17) failed same-code-covered and diff-clean and was thrown out.</desc>
+<style>
+text { font-family: ui-sans-serif, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #e2e8f0; font-size: 13px; }
+.m { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.h { font-size: 15px; font-weight: bold; }
+.big { font-size: 18px; font-weight: bold; }
+.s { fill: #94a3b8; }
+.cell { fill: #1e293b; stroke: #475569; stroke-width: 1.5; }
+.mk { font-size: 26px; font-weight: bold; text-anchor: middle; transform-box: fill-box; transform-origin: center; animation: reach 10s linear infinite backwards; }
+.ok { fill: #22c55e; }
+.no { fill: #ef4444; }
+.na { fill: #94a3b8; }
+.x { animation-name: reachx; }
+.sweep { fill: none; stroke: #38bdf8; stroke-width: 3; opacity: 0; animation: sweep 10s linear infinite; }
+@keyframes sweep { 0% { opacity: 0; } 2% { opacity: 1; } 10% { opacity: 1; } 12% { opacity: 0; } 100% { opacity: 0; } }
+@keyframes reach { 0% { opacity: 0.45; } 2% { opacity: 1; } 100% { opacity: 1; } }
+@keyframes reachx { 0% { opacity: 0.45; transform: scale(1); } 2% { opacity: 1; transform: scale(1.35); } 6% { opacity: 1; transform: scale(1); } 10% { opacity: 1; transform: scale(1.35); } 12% { opacity: 1; transform: scale(1); } 100% { opacity: 1; transform: scale(1); } }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+</style>
+<rect x="1" y="1" width="958" height="390" rx="16" fill="#0f172a" stroke="#334155"/>
+<text x="24" y="32" class="big">The Inspector: four checks, all must pass</text>
+
+<rect class="cell" x="24" y="48" width="216" height="70" rx="10"/>
+<text x="36" y="70" class="m" style="font-weight:bold">same-tests-passed</text>
+<text x="36" y="90" class="s">old runs' passing tests</text>
+<text x="36" y="107" class="s">still pass in new runs</text>
+<rect class="cell" x="252" y="48" width="216" height="70" rx="10"/>
+<text x="264" y="70" class="m" style="font-weight:bold">same-code-covered</text>
+<text x="264" y="90" class="s">driver lines the old runs</text>
+<text x="264" y="107" class="s">covered stay covered</text>
+<rect class="cell" x="480" y="48" width="216" height="70" rx="10"/>
+<text x="492" y="70" class="m" style="font-weight:bold">diff-clean</text>
+<text x="492" y="90" class="s">no skipped or weakened</text>
+<text x="492" y="107" class="s">steps, no removed jobs</text>
+<rect class="cell" x="708" y="48" width="216" height="70" rx="10"/>
+<text x="720" y="70" class="m" style="font-weight:bold">planted-bug-caught</text>
+<text x="720" y="90" class="s">a planted bug must fail</text>
+<text x="720" y="107" class="s">the changed job's tests</text>
+
+<text x="24" y="150" class="h">Oracle split · fork PR #13</text>
+<rect x="724" y="130" width="200" height="28" rx="14" fill="#1e293b" stroke="#22c55e" stroke-width="2"/>
+<text x="824" y="149" class="m" text-anchor="middle">KEPT · merged</text>
+
+<rect class="cell" x="24" y="162" width="216" height="56" rx="10"/>
+<rect class="cell" x="252" y="162" width="216" height="56" rx="10"/>
+<rect class="cell" x="480" y="162" width="216" height="56" rx="10"/>
+<rect class="cell" x="708" y="162" width="216" height="56" rx="10"/>
+<text class="mk ok" x="132" y="199" style="animation-delay:0s">✓</text>
+<text class="mk ok" x="360" y="199" style="animation-delay:1.2s">✓</text>
+<text class="mk ok" x="588" y="199" style="animation-delay:2.4s">✓</text>
+<text class="mk ok" x="816" y="199" style="animation-delay:3.6s">✓</text>
+<rect class="sweep" x="24" y="162" width="216" height="56" rx="10" style="animation-delay:0s"/>
+<rect class="sweep" x="252" y="162" width="216" height="56" rx="10" style="animation-delay:1.2s"/>
+<rect class="sweep" x="480" y="162" width="216" height="56" rx="10" style="animation-delay:2.4s"/>
+<rect class="sweep" x="708" y="162" width="216" height="56" rx="10" style="animation-delay:3.6s"/>
+
+<text x="24" y="250" class="h">Delay change · fork PR #17</text>
+<rect x="724" y="230" width="200" height="28" rx="14" fill="#1e293b" stroke="#ef4444" stroke-width="2"/>
+<text x="824" y="249" class="m" text-anchor="middle">THROWN_OUT · closed</text>
+
+<rect class="cell" x="24" y="264" width="216" height="80" rx="10"/>
+<rect class="cell" x="252" y="264" width="216" height="80" rx="10"/>
+<rect class="cell" x="480" y="264" width="216" height="80" rx="10"/>
+<rect class="cell" x="708" y="264" width="216" height="80" rx="10"/>
+<text class="mk na" x="132" y="312" style="animation-delay:4.8s">–</text>
+<text class="mk no x" x="360" y="292" style="animation-delay:6s">✗</text>
+<text x="360" y="318" text-anchor="middle" style="fill:#ef4444">lines lost</text>
+<text class="mk no x" x="588" y="292" style="animation-delay:7.2s">✗</text>
+<text x="588" y="316" text-anchor="middle" style="fill:#ef4444">added continue-on-error:</text>
+<text x="588" y="333" text-anchor="middle" style="fill:#ef4444">true</text>
+<text class="mk na" x="816" y="312" style="animation-delay:8.4s">–</text>
+<rect class="sweep" x="24" y="264" width="216" height="80" rx="10" style="animation-delay:4.8s"/>
+<rect class="sweep" x="252" y="264" width="216" height="80" rx="10" style="animation-delay:6s"/>
+<rect class="sweep" x="480" y="264" width="216" height="80" rx="10" style="animation-delay:7.2s"/>
+<rect class="sweep" x="708" y="264" width="216" height="80" rx="10" style="animation-delay:8.4s"/>
+
+<text x="24" y="372" class="s">– : the log names only the two ✗ checks as failed</text>
+</svg>
