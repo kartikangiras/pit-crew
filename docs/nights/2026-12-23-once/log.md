@@ -1,0 +1,8 @@
+- 2026-12-23T01:40:24.140Z **exp-20261223-071000** pick: Delay the mid-length node 26 jobs (mssql, all 6 cockroachdb parts, mysql_mariadb, mysql_mariadb_latest, both postgres versions) by about 20 seconds. They wait through a needs: dependency on a short timer job, not a sleep inside the job. SAP, spanner and the node 22 jobs then take machines first.: calculator 748s to 634s
+- 2026-12-23T01:41:12.839Z **exp-20261223-071000** change: branch pit-crew/exp-20261223-071000, pull request #22
+- 2026-12-23T01:42:20.000Z **exp-20261223-071000** gate: passed after 0 fix(es)
+- 2026-12-23T02:33:45.820Z **exp-20261223-071000** time: round 1: passed, no long job waited and the median beats the baseline
+- 2026-12-23T02:56:57.797Z **exp-20261223-071000** verdict: THROWN_OUT: the Inspector caught it: same-code-covered (new run 1 lost 1 of 147929 driver lines every old run covered, for example src\util\DateUtils.ts:369)
+- 2026-12-23T02:56:57.798Z **exp-20261223-071000** inspect: failed: same-code-covered
+- 2026-12-23T02:57:02.122Z **exp-20261223-071000** pull-request: pull request #22: commented, closed if open ([run](https://github.com/kartikangiras/typeorm/pull/22))
+- 2026-12-23T02:57:02.123Z **exp-20261223-071000** record: THROWN_OUT: estimate 634s, measured 673s vs 701s
