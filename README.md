@@ -1,8 +1,10 @@
-# Pit Crew
+# Nightwarden
 
 A small team of [Omega](https://github.com/future-agi/omega) agents that makes a slow GitHub Actions
 pipeline faster overnight, and proves that it didn't cheat. The pipeline is the test stage of a fork of
 TypeORM (`kartikangiras/typeorm`).
+
+Landing page: https://kartikangiras.github.io/pit-crew/ · The repository and the crew's labels keep the name `pit-crew`.
 
 <p align="center"><img src="docs/img/night.svg" width="100%" alt="One night: the Analyst picks an idea, the Mechanic (Tirion) changes the code, the SonarQube gate checks it, the Timekeeper times it, the Inspector tries to prove a cheat. The verdict is KEPT, THROWN_OUT or YOUR_CALL, and the loop returns to the Analyst while time and budget are left. At the end of the night, three whole-pipeline runs of master are compared with the baseline and the Reporter writes the morning report."></p>
 
@@ -138,6 +140,7 @@ pnpm run crew -- --until 06:30           # the same, until the next 06:30 local 
 
 ## Links
 
+- Landing page: <https://kartikangiras.github.io/pit-crew/>
 - SonarQube Cloud project: <https://sonarcloud.io/project/overview?id=kartikangiras_pit-crew>
 - The fork: <https://github.com/kartikangiras/typeorm>
 - Its pull requests: <https://github.com/kartikangiras/typeorm/pulls>
