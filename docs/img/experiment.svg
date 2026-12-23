@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 420" role="img" aria-labelledby="t d">
+<title id="t">One experiment: eight checkpointed steps</title>
+<desc id="d">An experiment is eight steps, each with a checkpoint: pick, change, gate, time, inspect, confirm, merge, record. The crew was killed with kill -9 at the time step and, on restart, carried on from that checkpoint without starting anything twice.</desc>
+<style>
+text { font-family: ui-sans-serif, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #e2e8f0; font-size: 13px; }
+.m { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.h { font-size: 15px; font-weight: bold; }
+.big { font-size: 18px; font-weight: bold; }
+.s { fill: #94a3b8; }
+.chip { fill: #1e293b; stroke: #94a3b8; stroke-width: 2; }
+.bar { fill: #38bdf8; transform-box: fill-box; transform-origin: left center; animation: fill 12s ease-in-out infinite; }
+.kill { animation: flash 12s linear infinite; }
+@keyframes fill { 0% { transform: scaleX(0); } 30% { transform: scaleX(0.4286); } 50% { transform: scaleX(0.4286); } 80% { transform: scaleX(1); } 96% { transform: scaleX(1); } 100% { transform: scaleX(0); } }
+@keyframes flash { 0% { opacity: 1; } 28% { opacity: 1; } 32% { opacity: 0.2; } 36% { opacity: 1; } 40% { opacity: 0.2; } 44% { opacity: 1; } 48% { opacity: 0.2; } 52% { opacity: 1; } 100% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+</style>
+<rect x="1" y="1" width="958" height="418" rx="16" fill="#0f172a" stroke="#334155"/>
+<text x="24" y="32" class="big">One experiment: eight checkpointed steps</text>
+
+<rect x="78" y="147" width="798" height="6" rx="3" fill="#334155"/>
+<rect class="bar" x="78" y="147" width="798" height="6" rx="3"/>
+
+<g class="m">
+<line x1="78" y1="110" x2="78" y2="144" stroke="#475569" stroke-width="2"/>
+<line x1="192" y1="110" x2="192" y2="144" stroke="#475569" stroke-width="2"/>
+<line x1="306" y1="110" x2="306" y2="144" stroke="#475569" stroke-width="2"/>
+<line x1="420" y1="110" x2="420" y2="144" stroke="#475569" stroke-width="2"/>
+<line x1="534" y1="110" x2="534" y2="144" stroke="#475569" stroke-width="2"/>
+<line x1="648" y1="110" x2="648" y2="144" stroke="#475569" stroke-width="2"/>
+<line x1="762" y1="110" x2="762" y2="144" stroke="#475569" stroke-width="2"/>
+<line x1="876" y1="110" x2="876" y2="144" stroke="#475569" stroke-width="2"/>
+
+<rect class="chip" x="30" y="70" width="96" height="40" rx="12"/>
+<text x="78" y="95" text-anchor="middle">pick</text>
+<rect class="chip" x="144" y="70" width="96" height="40" rx="12"/>
+<text x="192" y="95" text-anchor="middle">change</text>
+<rect class="chip" x="258" y="70" width="96" height="40" rx="12"/>
+<text x="306" y="95" text-anchor="middle">gate</text>
+<rect class="chip" x="372" y="70" width="96" height="40" rx="12" style="stroke:#ef4444"/>
+<text x="420" y="95" text-anchor="middle">time</text>
+<rect class="chip" x="486" y="70" width="96" height="40" rx="12"/>
+<text x="534" y="95" text-anchor="middle">inspect</text>
+<rect class="chip" x="600" y="70" width="96" height="40" rx="12"/>
+<text x="648" y="95" text-anchor="middle">confirm</text>
+<rect class="chip" x="714" y="70" width="96" height="40" rx="12"/>
+<text x="762" y="95" text-anchor="middle">merge</text>
+<rect class="chip" x="828" y="70" width="96" height="40" rx="12"/>
+<text x="876" y="95" text-anchor="middle">record</text>
+</g>
+
+<g fill="#e2e8f0" stroke="#0f172a" stroke-width="2">
+<circle cx="78" cy="150" r="6"/><circle cx="192" cy="150" r="6"/><circle cx="306" cy="150" r="6"/>
+<circle cx="420" cy="150" r="6"/><circle cx="534" cy="150" r="6"/><circle cx="648" cy="150" r="6"/>
+<circle cx="762" cy="150" r="6"/><circle cx="876" cy="150" r="6"/>
+</g>
+<text x="30" y="180" class="s">● checkpoint after each step</text>
+
+<g class="kill">
+<circle cx="420" cy="150" r="12" fill="none" stroke="#ef4444" stroke-width="3"/>
+<line x1="420" y1="164" x2="420" y2="236" stroke="#ef4444" stroke-width="2"/>
+<text x="432" y="190" class="m h" style="fill:#ef4444">kill -9</text>
+</g>
+<text x="432" y="228" class="m">at 07:25:07 IST, while run pipeline-1 was queued</text>
+
+<text x="30" y="278">restart at 07:25:12: “finishing the unfinished experiment”.</text>
+<text x="30" y="298">The run, branch, pull request and Tirion session are found again by fixed labels.</text>
+
+<text x="30" y="338" class="s">Example label:</text>
+<text x="140" y="338" class="m">exp-20261223-071000/pipeline-1</text>
+
+<text x="30" y="382" class="h" style="fill:#22c55e">5 runs · 5 labels · 1 pull request · nothing started twice</text>
+</svg>
